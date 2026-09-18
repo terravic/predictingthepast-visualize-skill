@@ -1,0 +1,25 @@
+License and Terms Accepted: 2026-09-15T19:54:37.074768+00:00
+
+================================================================================
+PREDICTING THE PAST (AENEAS / ITHACA) — LICENSE & CITATION NOTICE
+================================================================================
+This skill uses Google DeepMind's Ithaca (Greek) and Aeneas (Latin) models,
+licensed under the Apache License 2.0 and Creative Commons CC-BY / CC-BY-SA terms.
+
+Academic Citations:
+  - Ithaca (Ancient Greek):
+    Assael, Y., Sommerschield, T., Shillingford, B. et al. Nature 603, 280-283 (2022).
+    https://doi.org/10.1038/s41586-022-04448-z
+  - Aeneas (Latin):
+    Assael, Y., Sommerschield, T., Cooley, A. et al. Nature 645, 141-147 (2025).
+    https://doi.org/10.1038/s41586-025-09292-5
+
+Upstream Epigraphic Corpora:
+  - Epigraphic Database Roma (EDR) [CC-BY 4.0]
+  - Epigraphic Database Heidelberg (EDH) [CC-BY-SA 4.0]
+  - Epigraphic Database Clauss-Slaby (EDCS_ETL) [CC-BY 4.0]
+  - Searchable Greek Inscriptions (Packard Humanities Institute) [Fair Use]
+
+Terms and Disclaimers:
+  https://github.com/google-deepmind/predictingthepast/blob/main/README.md#license--disclaimer
+================================================================================

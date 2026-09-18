@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PredictingThePastVisualizeOutput",
+  "type": "object",
+  "properties": {
+    "attribution": {
+      "type": ["object", "null"],
+      "properties": {
+        "input_text": { "type": "string" },
+        "locations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "location_id": { "type": "integer" },
+              "location_name": { "type": ["string", "null"] },
+              "score": { "type": "number" }
+            },
+            "required": ["location_id", "score"]
+          }
+        },
+        "year_scores": {
+          "type": "array",
+          "items": { "type": "number" }
+        },
+        "year_distribution": {
+          "type": "object",
+          "additionalProperties": { "type": "number" }
+        },
+        "date_saliency": {
+          "type": "array",
+          "items": { "type": "number" }
+        },
+        "location_saliency": {
+          "type": "array",
+          "items": { "type": "number" }
+        },
+        "top_year": { "type": "integer" },
+        "weighted_average_year": { "type": "integer" }
+      }
+    },
+    "restoration": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "properties": {
+          "input_text": { "type": "string" },
+          "top_prediction": { "type": "string" },
+          "missing": {
+            "type": "array",
+            "items": { "type": "integer" }
+          },
+          "predictions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": { "type": "string" },
+                "restored": {
+                  "type": "array",
+                  "items": { "type": "integer" }
+                },
+                "score": { "type": "number" }
+              },
+              "required": ["text", "restored", "score"]
+            }
+          },
+          "prediction_saliency": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": { "type": "string" },
+                "restored_idx": { "type": "integer" },
+                "saliency": {
+                  "type": "array",
+                  "items": { "type": "number" }
+                }
+              },
+              "required": ["text", "restored_idx", "saliency"]
+            }
+          }
+        }
+      }
+    },
+    "contextualize": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "ids_alt": {
+            "type": "array",
+            "items": { "type": "object" }
+          },
+          "text": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "location_ids": {
+            "type": "array",
+            "items": { "type": ["integer", "null"] }
+          },
+          "location_names": {
+            "type": "array",
+            "items": { "type": ["string", "null"] }
+          },
+          "date_min": {
+            "type": "array",
+            "items": { "type": ["integer", "null"] }
+          },
+          "date_max": {
+            "type": "array",
+            "items": { "type": ["integer", "null"] }
+          },
+          "partner_link": {
+            "type": "array",
+            "items": { "type": ["string", "null"] }
+          },
+          "score": {
+            "type": "array",
+            "items": { "type": "number" }
+          }
+        }
+      }
+    },
+    "embedding": {
+      "type": ["array", "null"],
+      "items": { "type": "number" }
+    },
+    "num_windows": { "type": "integer" }
+  },
+  "required": ["num_windows"]
+}

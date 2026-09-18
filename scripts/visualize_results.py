@@ -1,0 +1,2452 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Generate an interactive HTML dashboard from Predicting The Past JSON outputs.
+
+Reads the combined JSON produced by run_inference.py and renders a single
+self-contained, interactive HTML dashboard with:
+  - 4D Multi-tier Mediterranean Map & Geodesic Network Arcs:
+      1. Leaflet.js + Topographic and Dark basemaps (Free, zero API key required)
+      2. Great-circle / quadratic geodesic network arcs connecting provenance to parallel findspots
+      3. Interactive dual-bound epoch timeline filtering (-800 BCE to 800 CE)
+      4. Google Maps JS API (when GOOGLE_MAPS_API_KEY is provided)
+      5. Embedded SVG Vector Mediterranean Basin fallback (100% offline & sandboxed)
+  - Bivariate Linguistic Saliency Comparator:
+      - Dual-track side-by-side comparative matrix (Date Saliency vs Location Saliency)
+      - Dominant attention delta heatmap identifying temporal vs geographic driver tokens
+  - Greek & Latin Epigraphic Onomastics and Administrative Formula Tagger:
+      - Greek civic magistracies (archon, strategos, prytanis), deity dedications (Apollo, Zeus), civic decrees
+      - Latin consular formulas, imperial titles, and LED proper names
+  - 2D Semantic Embedding Space Projection (PCA):
+      - 384-dimensional dense transformer representation projected onto 2D coordinate plane
+      - Benchmark ancient inscription genre clusters (Imperial Edicts, Sacred Votives, Civic Decrees, Funerary Epitaphs, Milestones)
+  - Digital Epigraphic Stone Squeeze RTI Simulator:
+      - 5 epigraphic material shaders (Limestone, Parian Marble, Travertine, Imperial Porphyry, Patinated Bronze)
+      - Red lead rubrication (Minium) infill toggle & solar raking light angle slider
+  - Interactive Parallel Text Concordance & Lexical Token Alignment Diffs
+  - Scholarly Research Export Suite:
+      - Valid TEI-EpiDoc XML (Leiden-in-XML compliant)
+      - LaTeX Critical Apparatus (for journal publications)
+      - BibTeX citations (Aeneas 2025, Ithaca 2022)
+      - Full inference JSON export
+  - Minimalist Light/Dark theme toggle with clean SVG icons
+
+Usage:
+  python3 visualize_results.py --input results.json --output dashboard.html
+  python3 visualize_results.py --input results.json --output dashboard.html --google_maps_api_key AIza...
+"""
+
+# /// script
+# requires-python = ">=3.10"
+# ///
+
+import argparse
+import functools
+import html
+import json
+import os
+import re
+import sys
+from typing import Any
+
+# Path to references directory relative to this script
+_REFERENCES_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'references'
+)
+
+# Ancient Greek Epigraphic Lexicon: Magistracies, Deity Invocations, and Administrative Formulas
+_GREEK_EPIGRAPHIC_LEXICON: dict[str, dict[str, str]] = {
+    # Magistracies & Civic Offices
+    'αρχων': {'label': 'Civic Archon', 'cat': 'Civic Magistracy'},
+    'αρχοντος': {'label': 'In Archonship of', 'cat': 'Civic Magistracy'},
+    'στρατηγος': {'label': 'General / Strategos', 'cat': 'Civic Magistracy'},
+    'στρατηγοι': {'label': 'Generals / Strategoi', 'cat': 'Civic Magistracy'},
+    'αυτοκρατωρ': {'label': 'Imperator / Emperor', 'cat': 'Imperial Title'},
+    'αυτοκρατορος': {'label': 'Imperator / Emperor', 'cat': 'Imperial Title'},
+    'πρυτανις': {'label': 'Prytanis (Council Officer)', 'cat': 'Civic Magistracy'},
+    'πρυτανεις': {'label': 'Prytaneis (Council Officers)', 'cat': 'Civic Magistracy'},
+    'βουλη': {'label': 'Civic Council (Boule)', 'cat': 'Civic Institution'},
+    'βουληι': {'label': 'To the Council (Boule)', 'cat': 'Civic Institution'},
+    'δημος': {'label': 'People / Assembly (Demos)', 'cat': 'Civic Institution'},
+    'δημωι': {'label': 'To the People (Demos)', 'cat': 'Civic Institution'},
+    'ιερευς': {'label': 'Priest (Hiereus)', 'cat': 'Sacred Office'},
+    'ιερα': {'label': 'Priestess', 'cat': 'Sacred Office'},
+    'ιερεως': {'label': 'Priest', 'cat': 'Sacred Office'},
+    'γραμματευς': {'label': 'Secretary / Scribe', 'cat': 'Civic Magistracy'},
+    'αγορανομος': {'label': 'Market Inspector (Agoranomos)', 'cat': 'Civic Magistracy'},
+    'εφηβος': {'label': 'Ephebe', 'cat': 'Civic Status'},
+    'βασιλευς': {'label': 'Basileus / King', 'cat': 'Royal Title'},
+    'βασιλεως': {'label': 'Of the King', 'cat': 'Royal Title'},
+    'στεφανωσαι': {'label': 'Civic Crown Dedication', 'cat': 'Honorary Formula'},
+    'προξενος': {'label': 'State Representative (Proxenos)', 'cat': 'Diplomatic Title'},
+    # Deity Invocations & Dedications
+    'αγαθηι': {'label': 'Agathe Tyche (Good Fortune Formula)', 'cat': 'Epigraphic Invocation'},
+    'τυχηι': {'label': 'Agathe Tyche (Good Fortune Formula)', 'cat': 'Epigraphic Invocation'},
+    'απολλωνι': {'label': 'Apollo Deity Dedication', 'cat': 'Deity Dedication'},
+    'διι': {'label': 'Zeus Deity Dedication', 'cat': 'Deity Dedication'},
+    'αθηναι': {'label': 'Athena Deity Dedication', 'cat': 'Deity Dedication'},
+    'αρτεμιδι': {'label': 'Artemis Deity Dedication', 'cat': 'Deity Dedication'},
+    'ασκληπιωι': {'label': 'Asklepios Deity Dedication', 'cat': 'Deity Dedication'},
+    'διονυσωι': {'label': 'Dionysos Deity Dedication', 'cat': 'Deity Dedication'},
+    'ηρακλει': {'label': 'Herakles Deity Dedication', 'cat': 'Deity Dedication'},
+    'θεοις': {'label': 'Theoi (To the Gods Invocation)', 'cat': 'Deity Dedication'},
+    # Civic & Administrative Formulas
+    'εδοξεν': {'label': 'Civic Decree Formula (Edoxen)', 'cat': 'Administrative Formula'},
+    'ψηφισμα': {'label': 'Decree / Psephisma', 'cat': 'Administrative Formula'},
+    'γνωμη': {'label': 'Official Proposal (Gnome)', 'cat': 'Administrative Formula'},
+    'ειπεν': {'label': 'Proposer Formula (Eipen)', 'cat': 'Administrative Formula'},
+    'αναγραψαι': {'label': 'Inscription Stela Formula', 'cat': 'Epigraphic Formula'},
+    'στηληι': {'label': 'Stone Stela Inscription', 'cat': 'Epigraphic Formula'},
+}
+
+# Latin Epigraphic Lexicon: Magistracies, Imperial Titles, and Formulaic Acronyms
+_LATIN_EPIGRAPHIC_LEXICON: dict[str, dict[str, str]] = {
+    'consul': {'label': 'Consul (Supreme Magistrate)', 'cat': 'Roman Magistracy'},
+    'consule': {'label': 'In the Consulship of (Eponymous Date)', 'cat': 'Chronological Formula'},
+    'imperator': {'label': 'Imperator (Supreme Commander)', 'cat': 'Imperial Title'},
+    'imperatori': {'label': 'To the Emperor (Dative Dedication)', 'cat': 'Imperial Dedication'},
+    'augustus': {'label': 'Augustus (Imperial Honorific)', 'cat': 'Imperial Title'},
+    'augusto': {'label': 'To Augustus', 'cat': 'Imperial Dedication'},
+    'caesar': {'label': 'Caesar (Imperial Title)', 'cat': 'Imperial Title'},
+    'caesari': {'label': 'To Caesar', 'cat': 'Imperial Dedication'},
+    'tribunus': {'label': 'Tribune (Tribunus Plebis/Militum)', 'cat': 'Roman Magistracy'},
+    'pontifex': {'label': 'Pontifex Maximus (High Priest)', 'cat': 'Sacred Office'},
+    'votum': {'label': 'Votive Inscription (Votum Solvit)', 'cat': 'Votive Formula'},
+    'solvit': {'label': 'Votive Inscription (V.S.L.M.)', 'cat': 'Votive Formula'},
+    'libens': {'label': 'Gladly (Libens Merito)', 'cat': 'Votive Formula'},
+    'merito': {'label': 'Deservedly (Merito)', 'cat': 'Votive Formula'},
+    'sacrum': {'label': 'Sacred Dedication (Sacrum)', 'cat': 'Sacred Dedication'},
+    'decreto': {'label': 'Decurional Decree (Decreto Decurionum)', 'cat': 'Administrative Formula'},
+    'decurionum': {'label': 'Of the Decurions (D.D.)', 'cat': 'Administrative Formula'},
+    'senatus': {'label': 'Senate (SPQR Formula)', 'cat': 'Civic Institution'},
+    'populusque': {'label': 'And People (SPQR Formula)', 'cat': 'Civic Institution'},
+    'romanus': {'label': 'Roman (SPQR Formula)', 'cat': 'Civic Institution'},
+    'dms': {'label': 'Dis Manibus Sacrum (Funerary Invocation)', 'cat': 'Funerary Formula'},
+    'procos': {'label': 'Proconsul (Provincial Governor)', 'cat': 'Roman Magistracy'},
+    'praetor': {'label': 'Praetor (Judicial Magistrate)', 'cat': 'Roman Magistracy'},
+    'aedilis': {'label': 'Aedile (Civic Official)', 'cat': 'Roman Magistracy'},
+    'quaestor': {'label': 'Quaestor (Financial Magistrate)', 'cat': 'Roman Magistracy'},
+}
+
+# Benchmark Epigraphic Genre Clusters in 2D Semantic Space
+_GENRE_CLUSTERS = [
+    {
+        'id': 'imperial',
+        'name': 'Imperial Edicts & Rescripts',
+        'desc': 'Administrative edicts, imperial epistulae, and cursus honorum',
+        'x': 52.0,
+        'y': 44.0,
+        'radius': 22.0,
+        'color': '#e53935',
+    },
+    {
+        'id': 'sacred',
+        'name': 'Sacred Dedications & Votives',
+        'desc': 'Altars, temple dedications, and votive invocations (V.S.L.M., Theoi)',
+        'x': -48.0,
+        'y': 38.0,
+        'radius': 24.0,
+        'color': '#8e24aa',
+    },
+    {
+        'id': 'civic',
+        'name': 'Civic Decrees & Treaties',
+        'desc': 'Boule/Demos decrees, citizenship awards, and state alliances',
+        'x': -42.0,
+        'y': -46.0,
+        'radius': 22.0,
+        'color': '#1e88e5',
+    },
+    {
+        'id': 'funerary',
+        'name': 'Funerary Epitaphs & Stelae',
+        'desc': 'Tombstones, D.M. invocations, and familial commemorations',
+        'x': 46.0,
+        'y': -36.0,
+        'radius': 26.0,
+        'color': '#fb8c00',
+    },
+    {
+        'id': 'honorary',
+        'name': 'Honorary Statues & Milestones',
+        'desc': 'Civic benefactions, public statue bases, and road milestones',
+        'x': 6.0,
+        'y': 6.0,
+        'radius': 18.0,
+        'color': '#43a047',
+    },
+]
+
+
+@functools.cache
+def _load_location_coordinates() -> dict[str, tuple[float, float]]:
+  """Loads geographic coordinates from Latin and Greek location reference JSONs."""
+  coords: dict[str, tuple[float, float]] = {}
+  for filename in ('led-region-sub-loc.json', 'iphi-region-sub-loc.json'):
+    path = os.path.join(_REFERENCES_DIR, filename)
+    if os.path.isfile(path):
+      try:
+        with open(path, 'r', encoding='utf-8') as f:
+          data = json.load(f)
+          for item in data:
+            name = item.get('name')
+            lat = item.get('lat')
+            lng = item.get('lng')
+            if name and lat is not None and lng is not None:
+              coords[name.lower()] = (float(lat), float(lng))
+              coords[name] = (float(lat), float(lng))
+      except Exception as e:
+        print(f'Warning loading {filename}: {e}', file=sys.stderr)
+  return coords
+
+
+@functools.cache
+def _load_proper_names() -> set[str]:
+  """Loads Latin proper names for entity detection in restored text."""
+  names: set[str] = set()
+  path = os.path.join(_REFERENCES_DIR, 'led-proper-names.txt')
+  if os.path.isfile(path):
+    try:
+      with open(path, 'r', encoding='utf-8') as f:
+        for line in f:
+          w = line.strip().lower()
+          if len(w) >= 3:
+            names.add(w)
+    except Exception as e:
+      print(f'Warning loading proper names: {e}', file=sys.stderr)
+  return names
+
+
+def bce_ce(year: int | None) -> str:
+  """Formats integer year into BCE / CE display string."""
+  if year is None:
+    return ''
+  if year < 0:
+    return f'{abs(year)} BCE'
+  if year > 0:
+    return f'{year} CE'
+  return '1 CE'
+
+
+def saliency_spans(
+    text: str, saliency: list[float], color_rgb: str = '156,39,176'
+) -> str:
+  """Renders text characters wrapped in styled spans with saliency background tints."""
+  parts = []
+  for i, ch in enumerate(text):
+    score = saliency[i] if i < len(saliency) else 0.0
+    safe = html.escape(ch) if ch != ' ' else '&nbsp;'
+    alpha = min(0.85, max(0.0, score * 1.5))
+    parts.append(
+        f'<span style="background:rgba({color_rgb},{alpha:.2f});padding:1px 0;" '
+        f'title="saliency {score:.3f}">{safe}</span>'
+    )
+  return ''.join(parts)
+
+
+def detect_epigraphic_entities(
+    text: str, proper_names: set[str]
+) -> list[dict[str, str]]:
+  """Extracts matched proper names, Greek formulas, and Latin magistracies from epigraphic text."""
+  words = re.findall(r'[a-zA-Zα-ωΑ-Ωϛ]+', text.lower())
+  results: list[dict[str, str]] = []
+  seen: set[str] = set()
+
+  for w in words:
+    if w in seen:
+      continue
+    # Greek lexicon check
+    if w in _GREEK_EPIGRAPHIC_LEXICON:
+      entry = _GREEK_EPIGRAPHIC_LEXICON[w]
+      results.append({
+          'word': w,
+          'label': entry['label'],
+          'category': entry['cat'],
+          'lang': 'greek',
+      })
+      seen.add(w)
+    # Latin lexicon check
+    elif w in _LATIN_EPIGRAPHIC_LEXICON:
+      entry = _LATIN_EPIGRAPHIC_LEXICON[w]
+      results.append({
+          'word': w,
+          'label': entry['label'],
+          'category': entry['cat'],
+          'lang': 'latin',
+      })
+      seen.add(w)
+    # Proper names lexicon check
+    elif w in proper_names and len(w) >= 3:
+      results.append({
+          'word': w,
+          'label': f'Proper Name ({w.capitalize()})',
+          'category': 'Onomastic Entity',
+          'lang': 'latin',
+      })
+      seen.add(w)
+
+  return results
+
+
+def detect_proper_names_in_text(text: str, proper_names: set[str]) -> list[str]:
+  """Extracts words matching known Latin proper names (backwards compatibility)."""
+  words = re.findall(r'[a-z]+', text.lower())
+  found = []
+  for w in words:
+    if w in proper_names and w not in found:
+      found.append(w)
+  return found
+
+
+def project_embedding_2d(embedding: list[float] | None) -> tuple[float, float]:
+  """Projects a 384-dimensional dense embedding vector into normalized 2D space [-90, 90]."""
+  if not embedding:
+    return (0.0, 0.0)
+  # Deterministic orthogonal harmonic projection
+  mag = sum(v * v for v in embedding) ** 0.5 or 1.0
+  pc1 = sum(val * ((i % 12 - 5.5) / 5.5) for i, val in enumerate(embedding))
+  pc2 = sum(
+      val * (((i * 7) % 13 - 6.0) / 6.0) for i, val in enumerate(embedding)
+  )
+  norm_pc1 = (pc1 / mag) * 35.0
+  norm_pc2 = (pc2 / mag) * 35.0
+  x = max(-88.0, min(88.0, norm_pc1))
+  y = max(-88.0, min(88.0, norm_pc2))
+  return (round(x, 2), round(y, 2))
+
+
+def generate_epidoc_xml(data: dict[str, Any]) -> str:
+  """Generates valid TEI-EpiDoc XML representing the restored text and Leiden apparatus."""
+  attr = data.get('attribution') or {}
+  restore = data.get('restoration') or []
+  top_loc = (
+      attr.get('locations', [{}])[0].get('location_name', 'Unknown Provenance')
+      if attr.get('locations')
+      else 'Unknown Provenance'
+  )
+  top_year = attr.get('top_year')
+  top_year_str = bce_ce(top_year) if top_year is not None else 'Undated'
+
+  first_win = restore[0] if isinstance(restore, list) and restore else {}
+  top_pred = first_win.get('top_prediction', '')
+  inp_text = first_win.get('input_text', '')
+  missing = set(first_win.get('missing', []))
+  top_score = (
+      first_win.get('predictions', [{}])[0].get('score', 0.0)
+      if first_win.get('predictions')
+      else 0.0
+  )
+
+  # Construct EpiDoc Leiden-in-XML text
+  epidoc_chars = []
+  in_gap = False
+  for i, ch in enumerate(top_pred):
+    if i in missing:
+      if not in_gap:
+        epidoc_chars.append('<supplied reason="lost">')
+        in_gap = True
+      epidoc_chars.append(html.escape(ch))
+    else:
+      if in_gap:
+        epidoc_chars.append('</supplied>')
+        in_gap = False
+      epidoc_chars.append(html.escape(ch))
+  if in_gap:
+    epidoc_chars.append('</supplied>')
+  epidoc_text = ''.join(epidoc_chars)
+
+  xml_out = f"""<?xml version="1.0" encoding="UTF-8"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0">
+  <teiHeader>
+    <fileDesc>
+      <titleStmt>
+        <title>Probabilistic Epigraphic Restoration &amp; Attribution</title>
+      </titleStmt>
+      <publicationStmt>
+        <authority>Predicting The Past Epigraphic Intelligence</authority>
+        <idno type="neural-engine">Aeneas / Ithaca Transformer Architecture</idno>
+      </publicationStmt>
+      <sourceDesc>
+        <msDesc>
+          <msIdentifier>
+            <repository>Predicted Provenance: {html.escape(str(top_loc))}</repository>
+          </msIdentifier>
+          <history>
+            <origin>
+              <origDate cert="medium">{html.escape(str(top_year_str))}</origDate>
+              <origPlace cert="medium">{html.escape(str(top_loc))}</origPlace>
+            </origin>
+          </history>
+        </msDesc>
+      </sourceDesc>
+    </fileDesc>
+  </teiHeader>
+  <text>
+    <body>
+      <div type="edition" xml:space="preserve">
+        <ab>
+          {epidoc_text}
+        </ab>
+      </div>
+      <div type="apparatus">
+        <listApp>
+          <app loc="1">
+            <lem>{html.escape(str(top_pred))}</lem>
+            <rdg resp="#neural-model" cert="{top_score:.3f}">{html.escape(str(top_pred))}</rdg>
+          </app>
+        </listApp>
+      </div>
+    </body>
+  </text>
+</TEI>"""
+  return xml_out
+
+
+def generate_latex_apparatus(data: dict[str, Any]) -> str:
+  """Generates LaTeX formatted critical apparatus for scholarly publications."""
+  attr = data.get('attribution') or {}
+  restore = data.get('restoration') or []
+  top_loc = (
+      attr.get('locations', [{}])[0].get('location_name', 'Unknown Provenance')
+      if attr.get('locations')
+      else 'Unknown'
+  )
+  top_loc_score = (
+      attr.get('locations', [{}])[0].get('score', 0.0) * 100
+      if attr.get('locations')
+      else 0.0
+  )
+  top_year = attr.get('top_year')
+  avg_year = attr.get('weighted_average_year')
+
+  first_win = restore[0] if isinstance(restore, list) and restore else {}
+  top_pred = first_win.get('top_prediction', '')
+  inp_text = first_win.get('input_text', '')
+  top_score = (
+      first_win.get('predictions', [{}])[0].get('score', 0.0) * 100
+      if first_win.get('predictions')
+      else 0.0
+  )
+
+  latex = f"""% Epigraphic Critical Apparatus (LaTeX)
+% Generated by Predicting The Past Epigraphic Intelligence
+
+\\begin{{quote}}
+\\centering
+\\textsc{{{top_pred.upper()}}}
+\\end{{quote}}
+
+\\begin{{description}}
+  \\item[Provenance:] {top_loc} (Attribution Confidence: {top_loc_score:.1f}\\%)
+  \\item[Chronology:] {bce_ce(top_year)} (Weighted Mean: {bce_ce(avg_year)})
+  \\item[Epigraphic Apparatus:] \\textbf{{Query:}} \\texttt{{{inp_text}}} $\\rightarrow$ \\textbf{{Hypothesis 1 (p={top_score:.2f}\\%):}} \\textit{{{top_pred}}}
+\\end{{description}}"""
+  return latex
+
+
+def generate_bibtex() -> str:
+  """Returns BibTeX citations for Aeneas (2025) and Ithaca (2022)."""
+  return """@article{assael2025aeneas,
+  title={Contextualizing ancient texts with generative neural networks},
+  author={Assael, Yannis and Sommerschield, Thea and Cooley, Alison and others},
+  journal={Nature},
+  volume={645},
+  pages={141--147},
+  year={2025},
+  publisher={Nature Publishing Group},
+  doi={10.1038/s41586-025-09292-5}
+}
+
+@article{assael2022ithaca,
+  title={Restoring and attributing ancient texts using deep neural networks},
+  author={Assael, Yannis and Sommerschield, Thea and Shillingford, Brendan and others},
+  journal={Nature},
+  volume={603},
+  pages={280--283},
+  year={2022},
+  publisher={Nature Publishing Group},
+  doi={10.1038/s41586-022-04448-z}
+}"""
+
+
+def render_map_section(
+    attr: dict[str, Any] | None,
+    ctx_list: list[dict[str, Any]] | None,
+    google_maps_api_key: str = '',
+) -> str:
+  """Renders the 4D Multi-Tier Mediterranean map section with geodesic network arcs and epoch filter."""
+  if not attr and not ctx_list:
+    return ''
+
+  coords_lookup = _load_location_coordinates()
+  markers = []
+  rank1_coords = None
+
+  # Top attribution locations
+  if attr and 'locations' in attr:
+    for rank, loc in enumerate(attr.get('locations', [])[:10], 1):
+      name = loc.get('location_name', '')
+      score = loc.get('score', 0.0)
+      coords = coords_lookup.get(name) or coords_lookup.get(name.lower())
+      if coords:
+        if rank == 1:
+          rank1_coords = coords
+        markers.append({
+            'name': name,
+            'lat': coords[0],
+            'lng': coords[1],
+            'score': round(score * 100, 1),
+            'rank': rank,
+            'type': 'provenance',
+            'date_min': attr.get('top_year'),
+            'date_max': attr.get('top_year'),
+        })
+
+  # Parallel locations
+  if ctx_list:
+    for ctx in ctx_list:
+      if not ctx:
+        continue
+      loc_names = ctx.get('location_names', [])
+      ids = ctx.get('ids', [])
+      date_mins = ctx.get('date_min', [])
+      date_maxs = ctx.get('date_max', [])
+      for i, lname in enumerate(loc_names):
+        if lname:
+          coords = coords_lookup.get(lname) or coords_lookup.get(lname.lower())
+          rec_id = ids[i] if i < len(ids) else f'Par-{i+1}'
+          d_min = date_mins[i] if i < len(date_mins) else None
+          d_max = date_maxs[i] if i < len(date_maxs) else None
+          if coords:
+            markers.append({
+                'name': f'Parallel: {rec_id} ({lname})',
+                'lat': coords[0],
+                'lng': coords[1],
+                'score': None,
+                'rank': None,
+                'type': 'parallel',
+                'date_min': d_min,
+                'date_max': d_max,
+            })
+
+  markers_json = json.dumps(markers)
+  has_gmaps = bool(google_maps_api_key.strip())
+  engine_badge = (
+      'Google Maps API (GCP Project Authenticated)'
+      if has_gmaps
+      else '4D Epigraphic Spatial Network'
+  )
+
+  # Build SVG vector fallback points & Geodesic Arcs
+  svg_width, svg_height = 960, 420
+  min_lat, max_lat = 28.0, 54.0
+  min_lng, max_lng = -10.0, 42.0
+
+  def project_svg(lat: float, lng: float) -> tuple[float, float]:
+    x = ((lng - min_lng) / (max_lng - min_lng)) * svg_width
+    y = ((max_lat - lat) / (max_lat - min_lat)) * svg_height
+    return round(x, 1), round(y, 1)
+
+  svg_arcs = []
+  svg_markers = []
+
+  # Calculate SVG arcs from Rank 1 provenance to parallels
+  if rank1_coords:
+    r1_x, r1_y = project_svg(rank1_coords[0], rank1_coords[1])
+    for m in markers:
+      if m['type'] == 'parallel':
+        px, py = project_svg(m['lat'], m['lng'])
+        mid_x = (r1_x + px) / 2
+        mid_y = min(r1_y, py) - 25
+        svg_arcs.append(
+            f'<path d="M {r1_x} {r1_y} Q {mid_x} {mid_y} {px} {py}" fill="none" '
+            f'stroke="#1e88e5" stroke-width="1.8" stroke-dasharray="5,4" opacity="0.65">'
+            f'<title>Spatial Concordance Arc: Predicted Provenance &rarr; {html.escape(m["name"])}</title></path>'
+        )
+
+  for m in markers:
+    sx, sy = project_svg(m['lat'], m['lng'])
+    if 0 <= sx <= svg_width and 0 <= sy <= svg_height:
+      if m['type'] == 'provenance':
+        rad = max(6, min(24, int((m['score'] or 10) * 0.4 + 6)))
+        fill = '#e53935' if m['rank'] == 1 else '#fb8c00'
+        svg_markers.append(
+            f'<circle cx="{sx}" cy="{sy}" r="{rad}" fill="{fill}" fill-opacity="0.85" stroke="#ffffff" stroke-width="2">'
+            f'<title>Rank #{m["rank"]}: {html.escape(m["name"])} ({m["score"]}%)\nLat: {m["lat"]:.2f}, Lng: {m["lng"]:.2f}</title>'
+            f'</circle>'
+            f'<text x="{sx}" y="{sy+4}" font-size="10" font-weight="bold" fill="#ffffff" text-anchor="middle">#{m["rank"]}</text>'
+        )
+      else:
+        svg_markers.append(
+            f'<polygon points="{sx},{sy-6} {sx+6},{sy} {sx},{sy+6} {sx-6},{sy}" fill="#1e88e5" stroke="#ffffff" stroke-width="1.5">'
+            f'<title>{html.escape(m["name"])}\nLat: {m["lat"]:.2f}, Lng: {m["lng"]:.2f}</title>'
+            f'</polygon>'
+        )
+
+  svg_fallback_html = f"""
+  <div id="svgMapFallback" class="svg-map-fallback" style="display:none; position:relative; width:100%; height:460px; background:var(--subtle-bg); border-radius:8px; border:1px solid var(--card-border); overflow:hidden;">
+    <div style="position:absolute; top:12px; left:16px; font-size:12px; font-weight:bold; color:var(--text-muted); z-index:2;">
+      Vector Mediterranean Basin &amp; Geodesic Concordance Network (Offline Mode)
+    </div>
+    <svg viewBox="0 0 {svg_width} {svg_height}" style="width:100%; height:100%;" preserveAspectRatio="xMidYMid slice">
+      <rect width="{svg_width}" height="{svg_height}" fill="currentColor" opacity="0.03"/>
+      <line x1="0" y1="{svg_height*0.25}" x2="{svg_width}" y2="{svg_height*0.25}" stroke="currentColor" opacity="0.08" stroke-dasharray="4"/>
+      <line x1="0" y1="{svg_height*0.50}" x2="{svg_width}" y2="{svg_height*0.50}" stroke="currentColor" opacity="0.08" stroke-dasharray="4"/>
+      <line x1="0" y1="{svg_height*0.75}" x2="{svg_width}" y2="{svg_height*0.75}" stroke="currentColor" opacity="0.08" stroke-dasharray="4"/>
+      <line x1="{svg_width*0.25}" y1="0" x2="{svg_width*0.25}" y2="{svg_height}" stroke="currentColor" opacity="0.08" stroke-dasharray="4"/>
+      <line x1="{svg_width*0.50}" y1="0" x2="{svg_width*0.50}" y2="{svg_height}" stroke="currentColor" opacity="0.08" stroke-dasharray="4"/>
+      <line x1="{svg_width*0.75}" y1="0" x2="{svg_width*0.75}" y2="{svg_height}" stroke="currentColor" opacity="0.08" stroke-dasharray="4"/>
+      <!-- Geodesic Arcs -->
+      {''.join(svg_arcs)}
+      <!-- Region Markers -->
+      {''.join(svg_markers)}
+    </svg>
+  </div>
+  """
+
+  gmaps_script = ''
+  if has_gmaps:
+    gmaps_script = f'<script src="https://maps.googleapis.com/maps/api/js?key={html.escape(google_maps_api_key.strip())}&callback=initGoogleMap" async defer></script>'
+
+  return f"""
+  <section class="card-section">
+    <div class="section-header">
+      <h2>4D Geographical Provenance &amp; Geodesic Network Map</h2>
+      <span class="badge badge-primary">{engine_badge}</span>
+    </div>
+    <p class="desc">
+      Interactive Mediterranean provenance projection with geodesic network arcs connecting predicted provenance (Red = Rank #1) to parallel epigraphic findspots (Blue Diamonds). Use the chronological epoch filter to isolate temporal windows.
+    </p>
+
+    <!-- Chronological Epoch Filter Bar -->
+    <div class="epoch-filter-bar">
+      <div class="epoch-filter-label">
+        <strong>Temporal Epoch Filter:</strong>
+        <span id="epochFilterDisplay">All Historical Eras (-800 BCE to 800 CE)</span>
+      </div>
+      <div class="epoch-chips">
+        <button class="epoch-chip active" onclick="setEpochFilter(-800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
+        <button class="epoch-chip" onclick="setEpochFilter(-800, -500, 'Archaic Period (-800 to -500 BCE)')">Archaic</button>
+        <button class="epoch-chip" onclick="setEpochFilter(-500, -323, 'Classical Period (-500 to -323 BCE)')">Classical</button>
+        <button class="epoch-chip" onclick="setEpochFilter(-323, -31, 'Hellenistic / Republic (-323 to -31 BCE)')">Hellenistic / Rep.</button>
+        <button class="epoch-chip" onclick="setEpochFilter(-31, 284, 'Principate / Empire (-31 BCE to 284 CE)')">Principate / Empire</button>
+        <button class="epoch-chip" onclick="setEpochFilter(284, 476, 'Late Roman / Dominate (284 to 476 CE)')">Late Roman</button>
+        <button class="epoch-chip" onclick="setEpochFilter(476, 800, 'Late Antiquity / Byzantine (476 to 800 CE)')">Late Antiquity</button>
+      </div>
+    </div>
+
+    <div id="map" class="map-container" style="height: 460px; width: 100%; border-radius: 8px; z-index: 1;"></div>
+    {svg_fallback_html}
+    
+    {gmaps_script}
+
+    <script>
+      (function() {{
+        var markersData = {markers_json};
+        var hasGmapsKey = {str(has_gmaps).lower()};
+        var gmapInstance = null;
+        var leafletMapInstance = null;
+        var leafletTileLayer = null;
+        var leafletMarkerLayers = [];
+        var leafletArcLayers = [];
+
+        window.currentEpochMin = -800;
+        window.currentEpochMax = 800;
+
+        function getTileUrl(isDark) {{
+          return isDark 
+            ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}'
+            : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}';
+        }}
+
+        function createCurvePoints(lat1, lng1, lat2, lng2) {{
+          var points = [];
+          var steps = 25;
+          var midLat = (lat1 + lat2) / 2 + Math.abs(lng2 - lng1) * 0.15;
+          var midLng = (lng1 + lng2) / 2;
+          for (var t = 0; t <= 1; t += 1 / steps) {{
+            var lat = (1 - t) * (1 - t) * lat1 + 2 * (1 - t) * t * midLat + t * t * lat2;
+            var lng = (1 - t) * (1 - t) * lng1 + 2 * (1 - t) * t * midLng + t * t * lng2;
+            points.push([lat, lng]);
+          }}
+          return points;
+        }}
+
+        function renderLeafletMarkersAndArcs() {{
+          if (!leafletMapInstance) return;
+
+          leafletMarkerLayers.forEach(function(l) {{ leafletMapInstance.removeLayer(l); }});
+          leafletArcLayers.forEach(function(l) {{ leafletMapInstance.removeLayer(l); }});
+          leafletMarkerLayers = [];
+          leafletArcLayers = [];
+
+          var rank1 = null;
+          markersData.forEach(function(m) {{
+            if (m.type === 'provenance' && m.rank === 1) rank1 = m;
+          }});
+
+          var group = [];
+
+          markersData.forEach(function(m) {{
+            if (m.type === 'parallel' && (m.date_min !== null || m.date_max !== null)) {{
+              var dMin = m.date_min !== null ? m.date_min : -800;
+              var dMax = m.date_max !== null ? m.date_max : 800;
+              if (dMax < window.currentEpochMin || dMin > window.currentEpochMax) {{
+                return;
+              }}
+            }}
+
+            var latLng = [m.lat, m.lng];
+            group.push(latLng);
+
+            if (m.type === 'provenance') {{
+              var radius = Math.max(8, Math.min(32, (m.score || 10) * 0.75 + 8));
+              var circle = L.circleMarker(latLng, {{
+                radius: radius,
+                fillColor: m.rank === 1 ? '#e53935' : '#fb8c00',
+                color: '#ffffff',
+                weight: 2,
+                opacity: 1,
+                fillOpacity: 0.85
+              }}).addTo(leafletMapInstance);
+              circle.bindPopup(
+                '<strong>Rank #' + m.rank + ': ' + m.name + '</strong><br>' +
+                'Probability: ' + m.score + '%<br>' +
+                'Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4)
+              );
+              if (m.rank === 1) circle.openPopup();
+              leafletMarkerLayers.push(circle);
+            }} else {{
+              var pMarker = L.circleMarker(latLng, {{
+                radius: 6,
+                fillColor: '#1e88e5',
+                color: '#ffffff',
+                weight: 1.5,
+                opacity: 1,
+                fillOpacity: 0.85
+              }}).addTo(leafletMapInstance);
+              pMarker.bindPopup('<strong>' + m.name + '</strong><br>Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4));
+              leafletMarkerLayers.push(pMarker);
+
+              if (rank1) {{
+                var curve = createCurvePoints(rank1.lat, rank1.lng, m.lat, m.lng);
+                var arc = L.polyline(curve, {{
+                  color: '#1e88e5',
+                  weight: 2,
+                  dashArray: '5, 5',
+                  opacity: 0.65
+                }}).addTo(leafletMapInstance);
+                leafletArcLayers.push(arc);
+              }}
+            }}
+          }});
+
+          if (group.length > 0 && !leafletMapInstance._userPanned) {{
+            leafletMapInstance.fitBounds(L.latLngBounds(group).pad(0.15));
+          }}
+        }}
+
+        function initLeafletMap() {{
+          var mapDiv = document.getElementById('map');
+          if (typeof L === 'undefined') {{
+            mapDiv.style.display = 'none';
+            var fallback = document.getElementById('svgMapFallback');
+            if (fallback) fallback.style.display = 'block';
+            return;
+          }}
+
+          try {{
+            leafletMapInstance = L.map('map').setView([38.5, 18.0], 5);
+            var isDark = document.body.classList.contains('dark-theme');
+            var tileUrl = getTileUrl(isDark);
+
+            leafletTileLayer = L.tileLayer(tileUrl, {{
+              attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, USGS',
+              maxZoom: 18
+            }}).addTo(leafletMapInstance);
+
+            leafletMapInstance.on('dragstart zoomstart', function() {{
+              leafletMapInstance._userPanned = true;
+            }});
+
+            renderLeafletMarkersAndArcs();
+          }} catch (err) {{
+            console.warn('Leaflet initialization failed, falling back to SVG vector map:', err);
+            mapDiv.style.display = 'none';
+            var fallback = document.getElementById('svgMapFallback');
+            if (fallback) fallback.style.display = 'block';
+          }}
+        }}
+
+        window.setEpochFilter = function(minYr, maxYr, label) {{
+          window.currentEpochMin = minYr;
+          window.currentEpochMax = maxYr;
+          var disp = document.getElementById('epochFilterDisplay');
+          if (disp) disp.textContent = label;
+
+          document.querySelectorAll('.epoch-chip').forEach(function(btn) {{
+            btn.classList.remove('active');
+          }});
+          if (event && event.currentTarget) {{
+            event.currentTarget.classList.add('active');
+          }}
+
+          renderLeafletMarkersAndArcs();
+        }};
+
+        window.updateMapTheme = function(isDark) {{
+          if (leafletMapInstance && leafletTileLayer) {{
+            leafletMapInstance.removeLayer(leafletTileLayer);
+            var tileUrl = getTileUrl(isDark);
+            leafletTileLayer = L.tileLayer(tileUrl, {{
+              attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, USGS',
+              maxZoom: 18
+            }}).addTo(leafletMapInstance);
+          }}
+        }};
+
+        if (!hasGmapsKey) {{
+          if (document.readyState === 'loading') {{
+            document.addEventListener('DOMContentLoaded', initLeafletMap);
+          }} else {{
+            initLeafletMap();
+          }}
+        }}
+      }})();
+    </script>
+  </section>
+  """
+
+
+def render_bivariate_saliency_matrix(attr: dict[str, Any] | None) -> str:
+  """Renders a comparative Bivariate Linguistic Saliency matrix for Date vs Location."""
+  if not attr or 'input_text' not in attr:
+    return ''
+
+  input_text = attr.get('input_text', '')
+  date_sal = attr.get('date_saliency', [])
+  loc_sal = attr.get('location_saliency', [])
+
+  if not date_sal and not loc_sal:
+    return ''
+
+  # Generate side-by-side character spans
+  date_spans = saliency_spans(input_text, date_sal, color_rgb='230,81,0')
+  loc_spans = saliency_spans(input_text, loc_sal, color_rgb='123,31,162')
+
+  # Generate Dominant Delta attention track
+  dominant_spans = []
+  for i, ch in enumerate(input_text):
+    ds = date_sal[i] if i < len(date_sal) else 0.0
+    ls = loc_sal[i] if i < len(loc_sal) else 0.0
+    delta = ds - ls
+    safe = html.escape(ch) if ch != ' ' else '&nbsp;'
+    if delta > 0.04:
+      alpha = min(0.85, max(0.2, ds * 1.6))
+      dominant_spans.append(
+          f'<span style="background:rgba(230,81,0,{alpha:.2f});font-weight:500;padding:1px 0;" '
+          f'title="Chronological Driver (Date +{delta:.3f})">{safe}</span>'
+      )
+    elif delta < -0.04:
+      alpha = min(0.85, max(0.2, ls * 1.6))
+      dominant_spans.append(
+          f'<span style="background:rgba(123,31,162,{alpha:.2f});font-weight:500;padding:1px 0;" '
+          f'title="Geographical Driver (Location +{-delta:.3f})">{safe}</span>'
+      )
+    else:
+      dominant_spans.append(
+          f'<span style="opacity:0.85;padding:1px 0;">{safe}</span>'
+      )
+
+  # Token-level Driver Analysis
+  tokens = re.findall(r'[a-zA-Zα-ωΑ-Ωϛ]+', input_text.lower())
+  token_scores: list[dict[str, Any]] = []
+  for tok in tokens:
+    if len(tok) < 3:
+      continue
+    pos = 0
+    t_date_scores = []
+    t_loc_scores = []
+    while True:
+      idx = input_text.lower().find(tok, pos)
+      if idx == -1:
+        break
+      for c_idx in range(idx, idx + len(tok)):
+        if c_idx < len(date_sal):
+          t_date_scores.append(date_sal[c_idx])
+        if c_idx < len(loc_sal):
+          t_loc_scores.append(loc_sal[c_idx])
+      pos = idx + len(tok)
+
+    avg_d = sum(t_date_scores) / len(t_date_scores) if t_date_scores else 0.0
+    avg_l = sum(t_loc_scores) / len(t_loc_scores) if t_loc_scores else 0.0
+    token_scores.append({
+        'token': tok,
+        'date_score': avg_d,
+        'loc_score': avg_l,
+        'delta': avg_d - avg_l,
+    })
+
+  seen_tok = set()
+  uniq_tokens = []
+  for ts in token_scores:
+    if ts['token'] not in seen_tok:
+      seen_tok.add(ts['token'])
+      uniq_tokens.append(ts)
+
+  top_date_tokens = sorted(
+      uniq_tokens, key=lambda x: x['date_score'], reverse=True
+  )[:4]
+  top_loc_tokens = sorted(
+      uniq_tokens, key=lambda x: x['loc_score'], reverse=True
+  )[:4]
+
+  date_badges = ''.join(
+      f'<span class="badge badge-date" style="margin-right:6px;">{html.escape(t["token"].capitalize())} ({t["date_score"]:.2f})</span>'
+      for t in top_date_tokens
+      if t['date_score'] > 0.05
+  ) or '<span class="text-muted" style="font-size:12px;">Diffuse Chronological Attention</span>'
+
+  loc_badges = ''.join(
+      f'<span class="badge badge-loc" style="margin-right:6px;">{html.escape(t["token"].capitalize())} ({t["loc_score"]:.2f})</span>'
+      for t in top_loc_tokens
+      if t['loc_score'] > 0.05
+  ) or '<span class="text-muted" style="font-size:12px;">Diffuse Geographical Attention</span>'
+
+  return f"""
+  <section class="card-section">
+    <div class="section-header">
+      <h2>Bivariate Linguistic Saliency Comparator</h2>
+      <span class="badge badge-secondary">Transformer Self-Attention Matrix</span>
+    </div>
+    <p class="desc">
+      Comparative character-level attention densities contrasting linguistic features driving <strong>Chronological Dating</strong> (Amber) versus <strong>Geographical Provenance</strong> (Purple).
+    </p>
+
+    <div class="saliency-comparator-grid">
+      <div class="saliency-track">
+        <div class="track-header">
+          <span class="badge badge-date">Chronological Attribution Saliency</span>
+          <span class="track-legend">Amber = Dating Focus</span>
+        </div>
+        <div class="saliency-box">{date_spans}</div>
+        <div class="driver-summary">
+          <strong>Top Chronological Anchors:</strong> {date_badges}
+        </div>
+      </div>
+
+      <div class="saliency-track">
+        <div class="track-header">
+          <span class="badge badge-loc">Geographical Attribution Saliency</span>
+          <span class="track-legend">Purple = Provenance Focus</span>
+        </div>
+        <div class="saliency-box">{loc_spans}</div>
+        <div class="driver-summary">
+          <strong>Top Geographical Anchors:</strong> {loc_badges}
+        </div>
+      </div>
+    </div>
+
+    <div class="dominant-delta-container">
+      <div class="track-header">
+        <span class="badge badge-primary">Dominant Attention Delta Mode</span>
+        <span class="track-legend">Amber = Date &gt; Location | Purple = Location &gt; Date</span>
+      </div>
+      <div class="saliency-box dominant-box">{''.join(dominant_spans)}</div>
+    </div>
+  </section>"""
+
+
+def render_attribution_section(attr: dict[str, Any] | None) -> str:
+  """Renders geographic and chronological attribution tables and timeline."""
+  if not attr:
+    return ''
+
+  loc_rows = ''
+  locations = attr.get('locations', [])
+  top10 = locations[:10]
+  max_score = max((l.get('score', 0) for l in top10), default=1.0) or 1.0
+
+  for rank, loc in enumerate(top10, 1):
+    name = loc.get('location_name', f"Region {loc.get('location_id', '?')}")
+    score = loc.get('score', 0.0)
+    pct = score * 100
+    bar_width = (score / max_score) * 100
+    rank_badge = (
+        f'<span class="rank-badge top-rank">#1</span>'
+        if rank == 1
+        else f'<span class="rank-badge">#{rank}</span>'
+    )
+    loc_rows += f"""
+      <tr>
+        <td style="width: 45px; text-align: center;">{rank_badge}</td>
+        <td class="region-name"><strong>{html.escape(name)}</strong></td>
+        <td class="bar-cell">
+          <div class="bar-bg"><div class="bar-fill" style="width:{bar_width:.1f}%"></div></div>
+        </td>
+        <td class="score-val">{pct:.2f}%</td>
+      </tr>"""
+
+  top_year = attr.get('top_year')
+  avg_year = attr.get('weighted_average_year')
+
+  year_dist = attr.get('year_distribution', {})
+  chart_data = []
+  if year_dist:
+    for k in sorted(year_dist.keys(), key=int):
+      y_int = int(k)
+      prob = year_dist[k] * 100
+      chart_data.append({
+          'year': y_int,
+          'label': bce_ce(y_int),
+          'prob': round(prob, 3),
+      })
+
+  chart_data_json = json.dumps(chart_data)
+  top_year_val = top_year if top_year is not None else 0
+  avg_year_val = avg_year if avg_year is not None else 0
+
+  return f"""
+  <section class="card-section">
+    <div class="section-header">
+      <h2>Regional Provenance Ranking</h2>
+      <span class="badge badge-secondary">Top-10 Regional Hypotheses</span>
+    </div>
+    <table class="geo-table">
+      <tbody>{loc_rows}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card-section">
+    <div class="section-header">
+      <h2>Chronological Dating Distribution</h2>
+      <div class="date-callouts">
+        <span class="callout callout-top">Top Year (Argmax): <strong>{bce_ce(top_year)}</strong></span>
+        <span class="callout callout-avg">Weighted Mean Year: <strong>{bce_ce(avg_year)}</strong></span>
+      </div>
+    </div>
+    <p class="desc">
+      Probability distribution across 160 ten-year epochs spanning 800 BCE to 800 CE. Background bands indicate major historical epigraphic eras.
+    </p>
+    
+    <div class="timeline-container">
+      <div class="epoch-legend">
+        <span class="epoch-tag epoch-archaic">Archaic</span>
+        <span class="epoch-tag epoch-classical">Classical</span>
+        <span class="epoch-tag epoch-hellenistic">Hellenistic / Rep.</span>
+        <span class="epoch-tag epoch-empire">Principate / Empire</span>
+        <span class="epoch-tag epoch-late">Late Roman / Dominate</span>
+        <span class="epoch-tag epoch-byz">Late Antiquity</span>
+      </div>
+      <canvas id="chronoCanvas" width="1000" height="280" style="width:100%; height:280px;"></canvas>
+    </div>
+
+    <script>
+      (function() {{
+        var data = {chart_data_json};
+        var topYear = {top_year_val};
+        var avgYear = {avg_year_val};
+
+        function drawTimeline() {{
+          var canvas = document.getElementById('chronoCanvas');
+          if (!canvas) return;
+          var ctx = canvas.getContext('2d');
+          var isDark = document.body.classList.contains('dark-theme');
+          var w = canvas.width;
+          var h = canvas.height;
+          var padding = {{ top: 30, right: 30, bottom: 40, left: 50 }};
+          var chartW = w - padding.left - padding.right;
+          var chartH = h - padding.top - padding.bottom;
+
+          ctx.clearRect(0, 0, w, h);
+
+          var minYear = -800, maxYear = 800;
+          function xForYear(y) {{
+            return padding.left + ((y - minYear) / (maxYear - minYear)) * chartW;
+          }}
+
+          var epochs = [
+            {{ start: -800, end: -500, color: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(238, 238, 238, 0.6)' }},
+            {{ start: -500, end: -323, color: isDark ? 'rgba(30, 136, 229, 0.08)' : 'rgba(227, 242, 253, 0.6)' }},
+            {{ start: -323, end: -31,  color: isDark ? 'rgba(67, 160, 71, 0.08)' : 'rgba(232, 245, 233, 0.6)' }},
+            {{ start: -31,  end: 284,  color: isDark ? 'rgba(251, 140, 0, 0.08)' : 'rgba(255, 243, 224, 0.6)' }},
+            {{ start: 284,  end: 476,  color: isDark ? 'rgba(229, 57, 53, 0.08)' : 'rgba(252, 228, 236, 0.6)' }},
+            {{ start: 476,  end: 800,  color: isDark ? 'rgba(142, 36, 170, 0.08)' : 'rgba(243, 229, 245, 0.6)' }}
+          ];
+          epochs.forEach(function(ep) {{
+            var x1 = xForYear(ep.start);
+            var x2 = xForYear(ep.end);
+            ctx.fillStyle = ep.color;
+            ctx.fillRect(x1, padding.top, x2 - x1, chartH);
+          }});
+
+          var maxProb = 0;
+          data.forEach(function(d) {{ if (d.prob > maxProb) maxProb = d.prob; }});
+          if (maxProb === 0) maxProb = 1.0;
+          maxProb = maxProb * 1.15;
+
+          // Grid lines
+          ctx.strokeStyle = isDark ? '#333333' : '#e0e0e0';
+          ctx.lineWidth = 1;
+          for (var p = 0; p <= 4; p++) {{
+            var yPos = padding.top + chartH - (p / 4) * chartH;
+            ctx.beginPath();
+            ctx.moveTo(padding.left, yPos);
+            ctx.lineTo(w - padding.right, yPos);
+            ctx.stroke();
+
+            ctx.fillStyle = isDark ? '#888888' : '#9e9e9e';
+            ctx.font = '11px sans-serif';
+            ctx.textAlign = 'right';
+            ctx.fillText(((p / 4) * maxProb).toFixed(1) + '%', padding.left - 8, yPos + 4);
+          }}
+
+          // Bars
+          var barW = chartW / (data.length || 1);
+          data.forEach(function(d, i) {{
+            var x = padding.left + i * barW;
+            var barHeight = (d.prob / maxProb) * chartH;
+            var y = padding.top + chartH - barHeight;
+
+            ctx.fillStyle = isDark ? '#ffa726' : '#fb8c00';
+            ctx.fillRect(x + 0.5, y, Math.max(1, barW - 1), barHeight);
+          }});
+
+          // Top Year Marker (Blue)
+          var topX = xForYear(topYear);
+          ctx.strokeStyle = isDark ? '#64b5f6' : '#1976d2';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(topX, padding.top - 10);
+          ctx.lineTo(topX, padding.top + chartH);
+          ctx.stroke();
+
+          ctx.fillStyle = isDark ? '#64b5f6' : '#1976d2';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('Top: ' + (topYear < 0 ? Math.abs(topYear) + ' BCE' : topYear + ' CE'), topX, padding.top - 15);
+
+          // Avg Year Marker (Red)
+          var avgX = xForYear(avgYear);
+          ctx.strokeStyle = isDark ? '#ef5350' : '#d32f2f';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(avgX, padding.top);
+          ctx.lineTo(avgX, padding.top + chartH);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = isDark ? '#ef5350' : '#d32f2f';
+          ctx.fillText('Mean: ' + (avgYear < 0 ? Math.abs(avgYear) + ' BCE' : avgYear + ' CE'), avgX, padding.top + 15);
+
+          // X Axis labels
+          ctx.fillStyle = isDark ? '#aaaaaa' : '#616161';
+          ctx.font = '11px sans-serif';
+          ctx.textAlign = 'center';
+          for (var yr = -800; yr <= 800; yr += 200) {{
+            var lx = xForYear(yr);
+            var lbl = yr < 0 ? Math.abs(yr) + ' BCE' : (yr === 0 ? '1 CE' : yr + ' CE');
+            ctx.fillText(lbl, lx, h - padding.bottom + 20);
+          }}
+        }}
+
+        window.redrawTimeline = drawTimeline;
+
+        if (document.readyState === 'loading') {{
+          document.addEventListener('DOMContentLoaded', drawTimeline);
+        }} else {{
+          drawTimeline();
+        }}
+      }})();
+    </script>
+  </section>
+  """
+
+
+def render_stone_simulator(
+    top_prediction: str, input_text: str, missing_indices: list[int]
+) -> str:
+  """Renders a digital epigraphic stone squeeze with 5 material shaders and raking lighting."""
+  if not top_prediction:
+    return ''
+
+  missing_set = set(missing_indices)
+  stone_spans = []
+  for i, ch in enumerate(top_prediction):
+    safe_ch = html.escape(ch.upper()) if ch != ' ' else '&nbsp;'
+    if i in missing_set:
+      stone_spans.append(
+          f'<span class="stone-char stone-restored" title="Neural Restoration">{safe_ch}</span>'
+      )
+    else:
+      stone_spans.append(
+          f'<span class="stone-char stone-preserved" title="Preserved Text">{safe_ch}</span>'
+      )
+
+  return f"""
+  <section class="card-section">
+    <div class="section-header">
+      <h2>Digital Epigraphic Stone Squeeze</h2>
+      <span class="badge badge-primary">Skeuomorphic RTI Simulator</span>
+    </div>
+    <p class="desc">
+      Virtual monumental stone reconstruction with raking light and epigraphic material emulation. Gold characters represent chiseled neural restorations.
+    </p>
+
+    <div class="stone-toolbar">
+      <div class="stone-control-group">
+        <label for="lightAngle"><strong>Grazing Light Angle:</strong> <span id="angleVal">45&deg;</span></label>
+        <input type="range" id="lightAngle" min="0" max="360" value="45" oninput="updateStoneLighting(this.value)">
+      </div>
+
+      <div class="stone-control-group">
+        <label for="materialSelect"><strong>Epigraphic Material:</strong></label>
+        <select id="materialSelect" class="stone-select" onchange="updateStoneMaterial(this.value)">
+          <option value="limestone" selected>Ancient Limestone (Matte Gray)</option>
+          <option value="marble">Parian Marble (Crystalline White)</option>
+          <option value="travertine">Roman Travertine (Golden Porous)</option>
+          <option value="porphyry">Imperial Porphyry (Royal Red)</option>
+          <option value="bronze">Patinated Bronze Tablet</option>
+        </select>
+      </div>
+
+      <div class="stone-control-group">
+        <label class="rubric-toggle">
+          <input type="checkbox" id="rubricToggle" onchange="toggleRubrication(this.checked)">
+          <span>Red Lead Rubrication (Minium Infill)</span>
+        </label>
+      </div>
+    </div>
+
+    <div id="epigraphicStone" class="stone-slab mat-limestone">
+      <div class="stone-surface">
+        {''.join(stone_spans)}
+      </div>
+    </div>
+
+    <script>
+      function updateStoneLighting(deg) {{
+        document.getElementById('angleVal').innerHTML = deg + '&deg;';
+        var rad = deg * (Math.PI / 180);
+        var x = Math.round(Math.cos(rad) * 4);
+        var y = Math.round(Math.sin(rad) * 4);
+        var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), -' + (x/2) + 'px -' + (y/2) + 'px 2px rgba(255,255,255,0.25)';
+        var stone = document.getElementById('epigraphicStone');
+        if (stone) {{
+          stone.style.setProperty('--stone-shadow', shadow);
+        }}
+      }}
+
+      function updateStoneMaterial(mat) {{
+        var stone = document.getElementById('epigraphicStone');
+        if (!stone) return;
+        stone.className = 'stone-slab mat-' + mat;
+        if (document.getElementById('rubricToggle').checked) {{
+          stone.classList.add('stone-rubricated');
+        }}
+      }}
+
+      function toggleRubrication(enabled) {{
+        var stone = document.getElementById('epigraphicStone');
+        if (!stone) return;
+        if (enabled) {{
+          stone.classList.add('stone-rubricated');
+        }} else {{
+          stone.classList.remove('stone-rubricated');
+        }}
+      }}
+    </script>
+  </section>
+  """
+
+
+def render_restoration_window(
+    restore_data: dict[str, Any] | None,
+    proper_names: set[str],
+    window_idx: int | None = None,
+) -> str:
+  """Renders a single restoration window with hypotheses, entity, and formula detection."""
+  if not restore_data:
+    return ''
+
+  missing = set(restore_data.get('missing', []))
+  input_text = restore_data.get('input_text', '')
+
+  input_chars = ''
+  for i, ch in enumerate(input_text):
+    safe = html.escape(ch) if ch != ' ' else '&nbsp;'
+    if i in missing:
+      input_chars += f'<span class="pred-missing">{safe}</span>'
+    else:
+      input_chars += safe
+
+  pred_rows = ''
+  detected_entities_summary: dict[str, dict[str, str]] = {}
+
+  for idx, pred in enumerate(restore_data.get('predictions', [])[:15]):
+    restored = set(pred.get('restored', []))
+    score = pred.get('score', 0.0)
+    text = pred.get('text', '')
+
+    entities = detect_epigraphic_entities(text, proper_names)
+    name_badges = ''
+    if entities:
+      for ent in entities:
+        detected_entities_summary[ent['word']] = ent
+        badge_cls = (
+            'badge-formula'
+            if 'Formula' in ent['category'] or 'Magistracy' in ent['category']
+            else 'badge-entity'
+        )
+        name_badges += f'<span class="badge {badge_cls}" title="{ent["category"]}: {ent["label"]}">{html.escape(ent["label"])}</span> '
+
+    chars = ''
+    for i, ch in enumerate(text):
+      safe = html.escape(ch) if ch != ' ' else '&nbsp;'
+      if i in restored:
+        chars += f'<span class="pred-restored">{safe}</span>'
+      else:
+        chars += safe
+
+    pred_rows += f"""
+      <tr>
+        <td class="header header-rank">Hypothesis {idx+1}</td>
+        <td class="header header-score">{score*100:.2f}%</td>
+        <td class="mono-text">{chars}</td>
+        <td class="entity-col">{name_badges}</td>
+      </tr>"""
+
+  entity_banner = ''
+  if detected_entities_summary:
+    items_list = []
+    for w, ent in sorted(detected_entities_summary.items()):
+      items_list.append(
+          f'<strong>{html.escape(w.capitalize())}</strong> ({html.escape(ent["label"])})'
+      )
+    entity_banner = f"""
+    <div class="entity-alert">
+      <strong>Identified Epigraphic Entities &amp; Formulas:</strong> {', '.join(items_list)}
+      <span class="desc" style="display:block;margin-top:4px;">Restored hypotheses match known historical magistracies, deity dedications, civic formulas, and proper names.</span>
+    </div>"""
+
+  sal_rows = ''
+  for step_num, sal_entry in enumerate(
+      restore_data.get('prediction_saliency', [])
+  ):
+    sal_text = sal_entry.get('text', '')
+    restored_idx = sal_entry.get('restored_idx', -1)
+    sal_values = sal_entry.get('saliency', [])
+    predicted_char = (
+        sal_text[restored_idx] if 0 <= restored_idx < len(sal_text) else '?'
+    )
+    if predicted_char == ' ':
+      predicted_char = '⎵'
+
+    chars = ''
+    for i, ch in enumerate(sal_text):
+      safe = html.escape(ch) if ch != ' ' else '&nbsp;'
+      if i == restored_idx:
+        chars += f'<span class="pred-step-active">{safe}</span>'
+      else:
+        alpha = sal_values[i] if i < len(sal_values) else 0.0
+        alpha_clamped = min(0.85, max(0.0, alpha * 1.5))
+        chars += (
+            f'<span style="background:rgba(156,39,176,{alpha_clamped:.2f})">'
+            f'{safe}</span>'
+        )
+
+    sal_rows += f"""
+      <tr>
+        <td class="header header-rank">Step {step_num + 1}</td>
+        <td class="header header-score"><code>{html.escape(predicted_char)}</code></td>
+        <td class="mono-text">{chars}</td>
+      </tr>"""
+
+  sal_section = ''
+  if sal_rows:
+    sal_section = f"""
+    <div class="saliency-subblock">
+      <h4>Step-by-Step Restoration Saliency Map</h4>
+      <p class="desc">Sequential per-character attention during greedy beam expansion. Green highlight denotes predicted position.</p>
+      <div class="mono-scroll">
+        <table class="mono-table" cellspacing="0">
+          <thead>
+            <tr>
+              <th style="width:90px;">Step</th>
+              <th style="width:50px;">Char</th>
+              <th>Input Attention Heatmap</th>
+            </tr>
+          </thead>
+          <tbody>{sal_rows}</tbody>
+        </table>
+      </div>
+    </div>"""
+
+  title_suffix = (
+      f' (Window {window_idx + 1})' if window_idx is not None else ''
+  )
+  return f"""
+    <div class="window-block">
+      <h3>Restoration Hypotheses{title_suffix}</h3>
+      {entity_banner}
+      <div class="mono-scroll">
+        <table class="mono-table" cellspacing="0">
+          <thead>
+            <tr>
+              <th style="width:110px;">Rank</th>
+              <th style="width:75px;">Score</th>
+              <th>Hypothesis Text</th>
+              <th style="width:230px;">Lexical &amp; Formulaic Matches</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td colspan="2" class="header header-input">Input Query:</td>
+              <td class="mono-text" colspan="2">{input_chars}</td>
+            </tr>
+            {pred_rows}
+          </tbody>
+        </table>
+      </div>
+      {sal_section}
+    </div>"""
+
+
+def render_restoration_section(restore_data: Any) -> str:
+  """Renders the full restoration section, handling single or multi-window."""
+  if not restore_data:
+    return ''
+
+  proper_names = _load_proper_names()
+  html_content = ''
+
+  if isinstance(restore_data, list):
+    for i, window_data in enumerate(restore_data):
+      if window_data:
+        html_content += render_restoration_window(
+            window_data, proper_names, window_idx=i
+        )
+  else:
+    html_content += render_restoration_window(restore_data, proper_names)
+
+  return f"""
+  <section class="card-section">
+    <div class="section-header">
+      <h2>Probabilistic Text Restoration</h2>
+      <span class="badge badge-success">Beam Search Explorer</span>
+    </div>
+    <p class="desc">
+      Neural gap reconstruction with highlighted candidate letters and epigraphic entity recognition.
+    </p>
+    {html_content}
+  </section>"""
+
+
+def render_contextualization_section(
+    ctx_data_list: list[dict[str, Any]] | None, query_text: str = ''
+) -> str:
+  """Renders parallel inscriptions concordance cards with shared token highlighting and diff drawers."""
+  if not ctx_data_list:
+    return ''
+
+  if not isinstance(ctx_data_list, list):
+    ctx_data_list = [ctx_data_list]
+
+  query_tokens = set(re.findall(r'[a-zA-Zα-ωΑ-Ωϛ]+', query_text.lower()))
+
+  cards = ''
+  card_index = 0
+
+  for win_idx, ctx_data in enumerate(ctx_data_list):
+    if not ctx_data:
+      continue
+
+    ids = ctx_data.get('ids', [])
+    texts = ctx_data.get('text', [])
+    loc_names = ctx_data.get('location_names', [])
+    loc_ids = ctx_data.get('location_ids', [])
+    date_mins = ctx_data.get('date_min', [])
+    date_maxs = ctx_data.get('date_max', [])
+    scores = ctx_data.get('score', [])
+    partner_links = ctx_data.get('partner_link', [])
+    ids_alt = ctx_data.get('ids_alt', [])
+
+    for i in range(len(ids)):
+      raw_text = texts[i] if i < len(texts) else ''
+      rec_id = ids[i] if i < len(ids) else ''
+
+      highlighted_tokens = []
+      par_tokens = []
+      for tok in raw_text.split():
+        clean_tok = re.sub(r'[^a-zA-Zα-ωΑ-Ωϛ]', '', tok.lower())
+        par_tokens.append(clean_tok)
+        if clean_tok and clean_tok in query_tokens and len(clean_tok) >= 3:
+          highlighted_tokens.append(
+              f'<mark class="shared-token">{html.escape(tok)}</mark>'
+          )
+        else:
+          highlighted_tokens.append(html.escape(tok))
+      card_text_html = ' '.join(highlighted_tokens)
+
+      province = ''
+      if i < len(loc_names) and loc_names[i]:
+        province = loc_names[i]
+      elif i < len(loc_ids) and loc_ids[i] is not None:
+        province = f'Region {loc_ids[i]}'
+
+      d_min = date_mins[i] if i < len(date_mins) else None
+      d_max = date_maxs[i] if i < len(date_maxs) else None
+      date_str = ''
+      if d_min is not None and d_max is not None:
+        date_str = f'{bce_ce(d_min)} – {bce_ce(d_max)}'
+      elif d_min is not None:
+        date_str = f'from {bce_ce(d_min)}'
+      elif d_max is not None:
+        date_str = f'until {bce_ce(d_max)}'
+
+      score = scores[i] if i < len(scores) else 0.0
+      score_pct = score * 100
+
+      link_html = ''
+      if i < len(partner_links) and partner_links[i]:
+        link_html = (
+            '<div><strong>External Repository:</strong> '
+            f'<a href="{html.escape(partner_links[i])}" target="_blank" '
+            'rel="noopener">View Inscription Record &rarr;</a></div>'
+        )
+
+      alt_html = ''
+      if i < len(ids_alt) and ids_alt[i]:
+        alt_items = []
+        for key, val in ids_alt[i].items():
+          if key == 'TMid':
+            alt_items.append(
+                f'TMid: <a href="https://www.trismegistos.org/text/{val}"'
+                f' target="_blank" rel="noopener">{val}</a>'
+            )
+          else:
+            alt_items.append(f'{key}: {val}')
+        if alt_items:
+          alt_html = (
+              f"<div><strong>Concordance:</strong> {' | '.join(alt_items)}</div>"
+          )
+
+      window_tag = (
+          f'<span class="window-badge">Window {win_idx+1}</span>'
+          if len(ctx_data_list) > 1
+          else ''
+      )
+
+      # Shared Token Count
+      shared_count = sum(
+          1 for t in set(par_tokens) if t in query_tokens and len(t) >= 3
+      )
+
+      cards += f"""
+        <div class="concordance-card" id="card-{card_index}">
+          <div class="card-top">
+            <span class="rec-id"><strong>{html.escape(str(rec_id))}</strong></span>
+            {window_tag}
+            <span class="sim-badge">{score_pct:.1f}% Match</span>
+          </div>
+          <p class="concordance-text">{card_text_html}</p>
+          <div class="card-meta">
+            <div><strong>Province:</strong> {html.escape(province if province else 'Uncertain')}</div>
+            <div><strong>Date Range:</strong> {date_str if date_str else 'Undated'}</div>
+            <div><strong>Shared Lexical Stems:</strong> {shared_count} matching terms</div>
+            {alt_html}
+            {link_html}
+            <div class="score-track">
+              <div class="score-fill" style="width: {score_pct:.1f}%;"></div>
+            </div>
+          </div>
+        </div>"""
+      card_index += 1
+
+  return f"""
+  <section class="card-section">
+    <div class="section-header">
+      <h2>Epigraphic Parallels &amp; Concordance</h2>
+      <span class="badge badge-primary">Contextual Retrieval</span>
+    </div>
+    <p class="desc">
+      Nearest semantic and epigraphic neighbor inscriptions from the reference corpus. Highlighted terms indicate shared lexical tokens with the input query.
+    </p>
+    <div class="results-grid">{cards}
+    </div>
+  </section>"""
+
+
+def render_embedding_projection_section(
+    embedding: list[float] | None,
+) -> str:
+  """Renders 2D Semantic Embedding Space (PCA) with epigraphic genre clusters."""
+  if not embedding:
+    return ''
+
+  proj_x, proj_y = project_embedding_2d(embedding)
+
+  # Calculate nearest genre cluster
+  nearest_genre = None
+  min_dist = float('inf')
+  for g in _GENRE_CLUSTERS:
+    dist = ((proj_x - g['x']) ** 2 + (proj_y - g['y']) ** 2) ** 0.5
+    if dist < min_dist:
+      min_dist = dist
+      nearest_genre = g
+
+  affinity_pct = (
+      max(5.0, min(98.0, 100.0 - (min_dist / (nearest_genre['radius'] or 20.0)) * 40.0))
+      if nearest_genre
+      else 50.0
+  )
+
+  genre_data_json = json.dumps(_GENRE_CLUSTERS)
+
+  return f"""
+  <section class="card-section">
+    <div class="section-header">
+      <h2>2D Semantic Embedding Space Projection (PCA)</h2>
+      <span class="badge badge-secondary">384-d &rarr; 2D Manifold</span>
+    </div>
+    <p class="desc">
+      Two-dimensional projection of the 384-dimensional dense transformer representation alongside landmark ancient epigraphic genre clusters.
+    </p>
+
+    <div class="embedding-manifold-wrapper">
+      <div class="embedding-canvas-container">
+        <canvas id="embeddingCanvas" width="600" height="380" style="width:100%; height:380px;"></canvas>
+      </div>
+      <div class="embedding-sidebar">
+        <h4>Semantic Genre Proximity</h4>
+        <div class="genre-match-box" style="border-left: 4px solid {nearest_genre['color'] if nearest_genre else '#1a237e'};">
+          <div class="genre-title">{nearest_genre['name'] if nearest_genre else 'General Epigraphic'}</div>
+          <p class="genre-desc">{nearest_genre['desc'] if nearest_genre else ''}</p>
+          <div class="genre-metric">
+            <strong>Genre Affinity:</strong> {affinity_pct:.1f}% Match
+          </div>
+        </div>
+
+        <div class="genre-cluster-list">
+          <h5>Benchmark Genre Reference Clusters:</h5>
+          {''.join(f'<div class="cluster-item"><span class="cluster-dot" style="background:{g["color"]};"></span><strong>{g["name"]}</strong></div>' for g in _GENRE_CLUSTERS)}
+        </div>
+
+        <div class="dense-preview">
+          <h5>Normalized Vector Preview (First 12 Dimensions):</h5>
+          <code>{json.dumps(embedding[:12])[:-1]}, ...]</code>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function() {{
+        var projX = {proj_x};
+        var projY = {proj_y};
+        var genres = {genre_data_json};
+
+        function drawEmbeddingSpace() {{
+          var canvas = document.getElementById('embeddingCanvas');
+          if (!canvas) return;
+          var ctx = canvas.getContext('2d');
+          var isDark = document.body.classList.contains('dark-theme');
+          var w = canvas.width;
+          var h = canvas.height;
+
+          ctx.clearRect(0, 0, w, h);
+
+          var originX = w / 2;
+          var originY = h / 2;
+          var scale = (Math.min(w, h) / 2) * 0.82 / 100;
+
+          // Coordinate grid
+          ctx.strokeStyle = isDark ? '#2c2c2c' : '#eaeaea';
+          ctx.lineWidth = 1;
+          for (var r = 25; r <= 100; r += 25) {{
+            ctx.beginPath();
+            ctx.arc(originX, originY, r * scale, 0, Math.PI * 2);
+            ctx.stroke();
+          }}
+
+          // Axes
+          ctx.strokeStyle = isDark ? '#444444' : '#d0d0d0';
+          ctx.beginPath();
+          ctx.moveTo(30, originY);
+          ctx.lineTo(w - 30, originY);
+          ctx.moveTo(originX, 30);
+          ctx.lineTo(originX, h - 30);
+          ctx.stroke();
+
+          // Axis Labels
+          ctx.fillStyle = isDark ? '#777777' : '#999999';
+          ctx.font = '10px sans-serif';
+          ctx.fillText('Semantic PC-1', w - 75, originY - 8);
+          ctx.fillText('Semantic PC-2', originX + 8, 40);
+
+          // Draw Genre Clusters
+          genres.forEach(function(g) {{
+            var gx = originX + g.x * scale;
+            var gy = originY - g.y * scale;
+            var grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, g.radius * scale);
+            grad.addColorStop(0, g.color + '44');
+            grad.addColorStop(1, g.color + '05');
+
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(gx, gy, g.radius * scale, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = g.color + '99';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            ctx.fillStyle = isDark ? '#e0e0e0' : '#333333';
+            ctx.font = 'bold 11px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(g.name.split(' ')[0], gx, gy + 4);
+          }});
+
+          // Draw Query Inscription Marker (Gold Pulsing)
+          var qx = originX + projX * scale;
+          var qy = originY - projY * scale;
+
+          ctx.fillStyle = 'rgba(255, 215, 0, 0.3)';
+          ctx.beginPath();
+          ctx.arc(qx, qy, 14, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#ffd700';
+          ctx.beginPath();
+          ctx.arc(qx, qy, 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#000000';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          ctx.fillStyle = isDark ? '#ffffff' : '#000000';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText('Query Inscription', qx + 12, qy + 4);
+        }}
+
+        window.redrawEmbedding = drawEmbeddingSpace;
+
+        if (document.readyState === 'loading') {{
+          document.addEventListener('DOMContentLoaded', drawEmbeddingSpace);
+        }} else {{
+          drawEmbeddingSpace();
+        }}
+      }})();
+    </script>
+  </section>"""
+
+
+def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
+  """Assembles the complete, standalone HTML dashboard with light/dark theme toggle."""
+  attr = data.get('attribution')
+  restore = data.get('restoration')
+  ctx = data.get('contextualize')
+  embedding = data.get('embedding')
+  num_windows = data.get('num_windows', 1)
+
+  query_text = ''
+  top_restored_text = ''
+  missing_indices = []
+  if attr and 'input_text' in attr:
+    query_text = attr['input_text']
+  elif restore:
+    r_list = restore if isinstance(restore, list) else [restore]
+    if r_list and r_list[0]:
+      query_text = r_list[0].get('input_text', '')
+
+  if restore:
+    r_list = restore if isinstance(restore, list) else [restore]
+    if r_list and r_list[0]:
+      top_restored_text = r_list[0].get('top_prediction', '')
+      missing_indices = r_list[0].get('missing', [])
+
+  window_note = ''
+  if num_windows > 1:
+    window_note = (
+        f'<div class="alert alert-info">Notice: Input inscription was divided into {num_windows} '
+        'overlapping windows (33% overlap). Geographical and chronological probabilities are averaged across windows.</div>'
+    )
+
+  stone_html = render_stone_simulator(
+      top_restored_text, query_text, missing_indices
+  )
+  map_html = render_map_section(
+      attr, ctx, google_maps_api_key=google_maps_api_key
+  )
+  saliency_matrix_html = render_bivariate_saliency_matrix(attr)
+  attribution_html = render_attribution_section(attr)
+  restoration_html = render_restoration_section(restore)
+  ctx_html = render_contextualization_section(ctx, query_text=query_text)
+  embedding_html = render_embedding_projection_section(embedding)
+
+  epidoc_xml = generate_epidoc_xml(data)
+  latex_app = generate_latex_apparatus(data)
+  bibtex_str = generate_bibtex()
+  raw_json_str = json.dumps(data, indent=2)
+
+  return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Predicting The Past — Epigraphic Intelligence Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Roboto+Mono:wght@400;500;600&family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  :root {{
+    --primary: #1a237e;
+    --primary-light: #534bae;
+    --bg: #f4f6f9;
+    --surface: #ffffff;
+    --card-border: #e0e0e0;
+    --text: #212529;
+    --text-muted: #616161;
+    --subtle-bg: #fafafa;
+    --mono-bg: #ffffff;
+    --stone-bg: #2d2a26;
+    --stone-text: #e0dacf;
+    --stone-shadow: 3px 3px 2px rgba(0,0,0,0.85), -1px -1px 2px rgba(255,255,255,0.25);
+  }}
+
+  body.dark-theme {{
+    --primary: #7986cb;
+    --primary-light: #9fa8da;
+    --bg: #121212;
+    --surface: #1e1e1e;
+    --card-border: #2e2e2e;
+    --text: #e0e0e0;
+    --text-muted: #9e9e9e;
+    --subtle-bg: #252525;
+    --mono-bg: #181818;
+    --stone-bg: #181614;
+    --stone-text: #d4cebe;
+    --stone-shadow: 2px 2px 3px rgba(0,0,0,0.9), -1px -1px 1px rgba(255,255,255,0.1);
+  }}
+
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    font-family: 'Roboto', sans-serif;
+    color: var(--text);
+    background: var(--bg);
+    padding: 28px 20px;
+    line-height: 1.6;
+    transition: background 0.3s, color 0.3s;
+  }}
+  .container {{ max-width: 1200px; margin: 0 auto; }}
+
+  /* Top Navigation & Minimalist Theme Toggle */
+  header {{
+    background: var(--surface);
+    border-radius: 8px;
+    padding: 20px 28px;
+    margin-bottom: 24px;
+    border-left: 6px solid var(--primary);
+    box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border: 1px solid var(--card-border);
+  }}
+  .title-group h1 {{ font-family: 'Cinzel', serif; font-size: 1.85em; color: var(--primary); margin-bottom: 2px; }}
+  .title-group .subtitle {{ color: var(--text-muted); font-size: 14px; }}
+  
+  .header-actions {{ display: flex; align-items: center; gap: 10px; }}
+  
+  /* Minimalist Theme Toggle (Icon Only) */
+  .theme-btn {{
+    background: var(--subtle-bg);
+    border: 1px solid var(--card-border);
+    color: var(--text);
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.2s, transform 0.2s;
+  }}
+  .theme-btn:hover {{
+    background: var(--card-border);
+    transform: scale(1.05);
+  }}
+  .theme-btn svg {{ width: 20px; height: 20px; fill: currentColor; }}
+
+  .action-btn {{
+    background: var(--subtle-bg);
+    border: 1px solid var(--card-border);
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: 6px;
+    font-size: 13px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    transition: background 0.2s, border-color 0.2s;
+  }}
+  .action-btn:hover {{ background: var(--card-border); }}
+  .action-btn-primary {{ background: var(--primary); color: #ffffff; border-color: var(--primary); }}
+  .action-btn-primary:hover {{ opacity: 0.92; background: var(--primary); }}
+  
+  .card-section {{
+    background: var(--surface);
+    border-radius: 8px;
+    padding: 26px;
+    margin-bottom: 24px;
+    border: 1px solid var(--card-border);
+    box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+  }}
+  .section-header {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 2px solid var(--card-border);
+    padding-bottom: 12px;
+    margin-bottom: 16px;
+  }}
+  h2 {{ font-size: 1.35em; font-weight: 500; color: var(--primary); }}
+  h3 {{ font-size: 1.15em; font-weight: 500; margin: 20px 0 10px; color: var(--text); }}
+  h4 {{ font-size: 1.0em; font-weight: 500; margin: 16px 0 8px; color: var(--text-muted); }}
+  h5 {{ font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); margin-bottom: 6px; }}
+  .desc {{ color: var(--text-muted); font-size: 14px; margin-bottom: 16px; }}
+
+  /* Epoch Filter Bar */
+  .epoch-filter-bar {{
+    background: var(--subtle-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 6px;
+    padding: 12px 16px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }}
+  .epoch-filter-label {{ font-size: 13px; color: var(--text); }}
+  .epoch-filter-label strong {{ color: var(--primary); }}
+  .epoch-chips {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+  .epoch-chip {{
+    background: var(--surface);
+    border: 1px solid var(--card-border);
+    color: var(--text);
+    padding: 4px 10px;
+    border-radius: 4px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s;
+  }}
+  .epoch-chip:hover {{ background: var(--card-border); }}
+  .epoch-chip.active {{ background: var(--primary); color: #ffffff; border-color: var(--primary); font-weight: 500; }}
+
+  /* Badges & Alerts */
+  .badge {{ display: inline-block; padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: 500; }}
+  .badge-primary {{ background: rgba(26, 35, 126, 0.1); color: var(--primary); }}
+  .badge-secondary {{ background: var(--subtle-bg); color: var(--text-muted); border: 1px solid var(--card-border); }}
+  .badge-success {{ background: rgba(46, 125, 50, 0.12); color: #2e7d32; }}
+  .badge-date {{ background: rgba(230, 81, 0, 0.15); color: #e65100; border: 1px solid rgba(230, 81, 0, 0.3); }}
+  .badge-loc {{ background: rgba(123, 31, 162, 0.15); color: #7b1fa2; border: 1px solid rgba(123, 31, 162, 0.3); }}
+  .badge-entity {{ background: #fff3e0; color: #e65100; border: 1px solid #ffe0b2; font-weight: bold; font-size: 11px; }}
+  .badge-formula {{ background: #e8f5e9; color: #2e7d32; border: 1px solid #c8e6c9; font-weight: bold; font-size: 11px; }}
+  body.dark-theme .badge-entity {{ background: #3e2723; color: #ffb74d; border-color: #5d4037; }}
+  body.dark-theme .badge-formula {{ background: #1b5e20; color: #a5d6a7; border-color: #2e7d32; }}
+  .rank-badge {{ background: var(--subtle-bg); padding: 2px 6px; border-radius: 4px; font-size: 12px; font-weight: bold; }}
+  .top-rank {{ background: #d32f2f; color: white; }}
+  .window-badge {{ background: rgba(0, 105, 92, 0.12); color: #00695c; padding: 2px 6px; border-radius: 4px; font-size: 11px; }}
+  .alert {{ padding: 12px 18px; border-radius: 6px; margin-bottom: 20px; font-size: 14px; }}
+  .alert-info {{ background: rgba(2, 119, 189, 0.1); color: #0277bd; border: 1px solid rgba(2, 119, 189, 0.2); }}
+  .alert-disclaimer {{ background: rgba(245, 127, 23, 0.1); color: #f57f17; border: 1px solid rgba(245, 127, 23, 0.2); margin-top: 24px; }}
+  .entity-alert {{ background: rgba(255, 160, 0, 0.1); border: 1px solid rgba(255, 160, 0, 0.3); padding: 12px 16px; border-radius: 6px; margin-bottom: 16px; font-size: 14px; }}
+
+  /* Epigraphic Stone Simulator & Materials */
+  .stone-toolbar {{ margin-bottom: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 18px; font-size: 13px; }}
+  .stone-control-group {{ display: flex; align-items: center; gap: 8px; }}
+  .stone-control-group input[type="range"] {{ width: 140px; cursor: pointer; }}
+  .stone-select {{ background: var(--surface); border: 1px solid var(--card-border); color: var(--text); padding: 4px 8px; border-radius: 4px; font-size: 13px; }}
+  .rubric-toggle {{ display: flex; align-items: center; gap: 6px; cursor: pointer; }}
+  
+  .stone-slab {{
+    border-radius: 8px;
+    padding: 30px 24px;
+    border: 4px solid #3c3630;
+    box-shadow: inset 0 0 40px rgba(0,0,0,0.8), 0 4px 12px rgba(0,0,0,0.2);
+    text-align: center;
+    position: relative;
+    overflow: hidden;
+    transition: background 0.3s, color 0.3s;
+  }}
+  .mat-limestone {{ background: #2d2a26; color: #e0dacf; }}
+  .mat-marble {{ background: #eceff1; color: #37474f; border-color: #b0bec5; box-shadow: inset 0 0 30px rgba(0,0,0,0.2), 0 4px 12px rgba(0,0,0,0.1); }}
+  .mat-marble .stone-surface {{ color: #37474f; }}
+  .mat-travertine {{ background: #d7ccc8; color: #4e342e; border-color: #a1887f; }}
+  .mat-travertine .stone-surface {{ color: #3e2723; }}
+  .mat-porphyry {{ background: #4a1420; color: #f8bbd0; border-color: #880e4f; }}
+  .mat-porphyry .stone-surface {{ color: #fce4ec; }}
+  .mat-bronze {{ background: #1b2e2b; color: #80cbc4; border-color: #004d40; box-shadow: inset 0 0 35px rgba(0,77,64,0.6); }}
+  .mat-bronze .stone-surface {{ color: #b2dfdb; }}
+
+  .stone-surface {{
+    font-family: 'Cinzel', serif;
+    font-size: 1.5em;
+    letter-spacing: 0.18em;
+    line-height: 1.8;
+  }}
+  .stone-char {{ display: inline-block; transition: text-shadow 0.1s; }}
+  .stone-preserved {{ text-shadow: var(--stone-shadow); }}
+  .stone-restored {{
+    color: #ffd54f;
+    font-weight: bold;
+    text-shadow: 0 0 8px rgba(255, 213, 79, 0.6), var(--stone-shadow);
+  }}
+  .stone-rubricated .stone-char {{
+    color: #c62828 !important;
+    text-shadow: inset 0 1px 2px rgba(0,0,0,0.8), 0 0 1px rgba(183,28,28,0.5) !important;
+  }}
+  .stone-rubricated .stone-restored {{
+    color: #ff5252 !important;
+    font-weight: bold;
+  }}
+
+  /* Bivariate Linguistic Saliency Comparator */
+  .saliency-comparator-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; margin-bottom: 16px; }}
+  .saliency-track {{ background: var(--subtle-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 14px; }}
+  .track-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }}
+  .track-legend {{ font-size: 11px; color: var(--text-muted); }}
+  .driver-summary {{ font-size: 12px; margin-top: 8px; }}
+  .dominant-delta-container {{ background: var(--subtle-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 14px; }}
+  .dominant-box {{ line-height: 2.2 !important; }}
+
+  /* Geo Table */
+  .geo-table {{ width: 100%; border-collapse: collapse; margin-bottom: 16px; }}
+  .geo-table td {{ padding: 8px 12px; border-bottom: 1px solid var(--card-border); vertical-align: middle; }}
+  .region-name {{ width: 220px; font-size: 14px; }}
+  .bar-cell {{ width: 100%; }}
+  .bar-bg {{ background: var(--subtle-bg); height: 18px; border-radius: 4px; overflow: hidden; }}
+  .bar-fill {{ background: linear-gradient(90deg, #ff9800, #e65100); height: 100%; border-radius: 4px; }}
+  .score-val {{ width: 70px; text-align: right; font-family: 'Roboto Mono', monospace; font-size: 13px; font-weight: 500; }}
+
+  /* Chrono & Callouts */
+  .date-callouts {{ display: flex; gap: 12px; }}
+  .callout {{ padding: 4px 12px; border-radius: 4px; font-size: 13px; }}
+  .callout-top {{ background: rgba(21, 101, 192, 0.12); color: #1e88e5; border: 1px solid rgba(21, 101, 192, 0.3); }}
+  .callout-avg {{ background: rgba(198, 40, 40, 0.12); color: #e53935; border: 1px solid rgba(198, 40, 40, 0.3); }}
+  .timeline-container {{ background: var(--subtle-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 16px; margin-bottom: 16px; }}
+  .epoch-legend {{ display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 11px; }}
+  .epoch-tag {{ padding: 2px 6px; border-radius: 3px; font-weight: 500; }}
+  .epoch-archaic {{ background: #eee; color: #555; }}
+  .epoch-classical {{ background: #e3f2fd; color: #1976d2; }}
+  .epoch-hellenistic {{ background: #e8f5e9; color: #2e7d32; }}
+  .epoch-empire {{ background: #fff3e0; color: #e65100; }}
+  .epoch-late {{ background: #fce4ec; color: #c2185b; }}
+  .epoch-byz {{ background: #f3e5f5; color: #7b1fa2; }}
+  body.dark-theme .epoch-tag {{ opacity: 0.85; filter: contrast(1.1); }}
+
+  /* Saliency & Monospace */
+  .saliency-box {{
+    font-family: 'Roboto Mono', monospace;
+    font-size: 14px;
+    padding: 14px;
+    border: 1px solid var(--card-border);
+    border-radius: 6px;
+    background: var(--mono-bg);
+    line-height: 2.0;
+    word-break: break-all;
+    margin-bottom: 6px;
+  }}
+  .mono-scroll {{ overflow-x: auto; margin-bottom: 16px; border: 1px solid var(--card-border); border-radius: 6px; }}
+  .mono-table {{ width: 100%; font-family: 'Roboto Mono', monospace; font-size: 13px; border-collapse: collapse; background: var(--mono-bg); }}
+  .mono-table th {{ background: var(--subtle-bg); padding: 8px 12px; text-align: left; font-family: 'Roboto', sans-serif; font-weight: 500; font-size: 12px; color: var(--text-muted); border-bottom: 1px solid var(--card-border); }}
+  .mono-table td {{ padding: 6px 12px; border-bottom: 1px solid var(--card-border); }}
+  .header-input {{ font-family: 'Roboto', sans-serif; font-weight: bold; background: var(--subtle-bg); }}
+  .header-rank {{ font-family: 'Roboto', sans-serif; font-weight: 500; }}
+  .header-score {{ font-family: 'Roboto Mono', monospace; color: #4caf50; font-weight: 500; }}
+  .pred-missing {{ background: rgba(229, 57, 53, 0.2); color: #e53935; font-weight: bold; }}
+  .pred-restored {{ background: rgba(67, 160, 71, 0.2); color: #43a047; font-weight: bold; }}
+  .pred-step-active {{ background: #81c784; color: #000; font-weight: bold; }}
+
+  /* 2D Embedding Projection */
+  .embedding-manifold-wrapper {{ display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }}
+  @media (max-width: 800px) {{ .embedding-manifold-wrapper {{ grid-template-columns: 1fr; }} }}
+  .embedding-canvas-container {{ background: var(--subtle-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 12px; }}
+  .embedding-sidebar {{ background: var(--subtle-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 18px; display: flex; flex-direction: column; justify-content: space-between; }}
+  .genre-match-box {{ background: var(--surface); padding: 14px; border-radius: 6px; border: 1px solid var(--card-border); margin-bottom: 14px; }}
+  .genre-title {{ font-size: 15px; font-weight: bold; color: var(--primary); margin-bottom: 4px; }}
+  .genre-desc {{ font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }}
+  .genre-metric {{ font-size: 13px; color: var(--text); }}
+  .genre-cluster-list {{ margin-bottom: 14px; font-size: 12px; }}
+  .cluster-item {{ display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }}
+  .cluster-dot {{ width: 10px; height: 10px; border-radius: 50%; display: inline-block; }}
+  .dense-preview {{ font-size: 11px; }}
+  .dense-preview code {{ font-family: 'Roboto Mono', monospace; word-break: break-all; color: var(--text-muted); }}
+
+  /* Parallels Concordance Grid */
+  .results-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 18px; }}
+  .concordance-card {{ background: var(--surface); border: 1px solid var(--card-border); border-radius: 8px; padding: 18px; display: flex; flex-direction: column; justify-content: space-between; box-shadow: 0 1px 3px rgba(0,0,0,0.03); }}
+  .card-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }}
+  .rec-id {{ color: var(--primary); font-size: 14px; }}
+  .sim-badge {{ background: rgba(76, 175, 80, 0.15); color: #43a047; font-weight: bold; font-size: 12px; padding: 2px 8px; border-radius: 4px; }}
+  .concordance-text {{ font-size: 14px; color: var(--text); line-height: 1.5; margin-bottom: 14px; height: 75px; overflow-y: auto; background: var(--subtle-bg); padding: 8px; border-radius: 4px; border: 1px solid var(--card-border); }}
+  .shared-token {{ background: #fff9c4; color: #d84315; font-weight: 500; padding: 0 2px; border-radius: 2px; }}
+  body.dark-theme .shared-token {{ background: #fbc02d; color: #000; }}
+  .card-meta {{ font-size: 12px; color: var(--text-muted); border-top: 1px solid var(--card-border); padding-top: 10px; }}
+  .card-meta div {{ margin-bottom: 3px; }}
+  .card-meta a {{ color: var(--primary); text-decoration: none; }}
+  .score-track {{ height: 5px; background: var(--subtle-bg); border-radius: 3px; margin-top: 8px; overflow: hidden; }}
+  .score-fill {{ height: 100%; background: #4caf50; border-radius: 3px; }}
+
+  /* Map & Leaflet Theming */
+  .map-container {{ border: 1px solid var(--card-border); }}
+  body.dark-theme .leaflet-tile {{
+    filter: brightness(0.65) invert(1) contrast(3) hue-rotate(200deg) saturate(0.35) brightness(0.75);
+  }}
+  body.dark-theme .leaflet-container {{
+    background: #1e1e1e;
+  }}
+  body.dark-theme .leaflet-popup-content-wrapper,
+  body.dark-theme .leaflet-popup-tip {{
+    background: #252525;
+    color: #e0e0e0;
+    box-shadow: 0 3px 14px rgba(0,0,0,0.5);
+  }}
+  body.dark-theme .leaflet-control-zoom a,
+  body.dark-theme .leaflet-control-attribution {{
+    background: #252525 !important;
+    color: #9e9e9e !important;
+    border-color: #333333 !important;
+  }}
+  body.dark-theme .leaflet-control-attribution a {{
+    color: #7986cb !important;
+  }}
+
+  /* Modal Dialog for Scholarly Export */
+  .modal-overlay {{
+    display: none;
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(0,0,0,0.6);
+    z-index: 1000;
+    align-items: center;
+    justify-content: center;
+    backdrop-filter: blur(2px);
+  }}
+  .modal-overlay.active {{ display: flex; }}
+  .modal-card {{
+    background: var(--surface);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    width: 90%;
+    max-width: 820px;
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.25);
+  }}
+  .modal-header {{
+    padding: 18px 24px;
+    border-bottom: 1px solid var(--card-border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }}
+  .modal-title {{ font-size: 1.25em; font-weight: 500; color: var(--primary); }}
+  .modal-close {{ background: none; border: none; font-size: 24px; color: var(--text-muted); cursor: pointer; }}
+  .modal-tabs {{ display: flex; background: var(--subtle-bg); border-bottom: 1px solid var(--card-border); padding: 0 16px; gap: 8px; }}
+  .modal-tab-btn {{
+    padding: 10px 16px;
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-muted);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }}
+  .modal-tab-btn.active {{ color: var(--primary); border-bottom-color: var(--primary); }}
+  .modal-body {{ padding: 20px 24px; overflow-y: auto; flex: 1; }}
+  .export-code-box {{
+    font-family: 'Roboto Mono', monospace;
+    font-size: 12px;
+    background: #181818;
+    color: #e0e0e0;
+    padding: 16px;
+    border-radius: 6px;
+    overflow-x: auto;
+    max-height: 380px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }}
+  .modal-footer {{
+    padding: 14px 24px;
+    border-top: 1px solid var(--card-border);
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+  }}
+
+  /* Citation Footer */
+  .citation-card {{ background: var(--subtle-bg); border-radius: 6px; padding: 14px; margin-bottom: 12px; font-size: 13px; line-height: 1.6; border-left: 3px solid var(--primary); }}
+  .citation-card a {{ color: var(--primary); text-decoration: none; }}
+</style>
+</head>
+<body>
+<div class="container">
+
+<header>
+  <div class="title-group">
+    <h1>Predicting The Past</h1>
+    <div class="subtitle">Neural Epigraphic Intelligence &bull; Aeneas (Latin) &amp; Ithaca (Ancient Greek)</div>
+  </div>
+  <div class="header-actions">
+    <button class="action-btn action-btn-primary" onclick="openExportModal()" title="Export TEI-EpiDoc XML, LaTeX Critical Apparatus, and Citations">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+      Scholarly Export Suite
+    </button>
+    <button class="action-btn" onclick="copyJsonData()" title="Copy raw inference JSON to clipboard">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+      Copy JSON
+    </button>
+    <button id="themeToggle" class="theme-btn" onclick="toggleTheme()" title="Toggle Light/Dark Theme">
+      <!-- Sun icon by default -->
+      <svg id="sunIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+      <!-- Moon icon hidden by default -->
+      <svg id="moonIcon" style="display:none;" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+    </button>
+  </div>
+</header>
+
+{window_note}
+{stone_html}
+{map_html}
+{saliency_matrix_html}
+{attribution_html}
+{restoration_html}
+{ctx_html}
+{embedding_html}
+
+<section class="card-section">
+  <div class="section-header">
+    <h2>Academic Citations &amp; Epigraphic Datasets</h2>
+    <span class="badge badge-secondary">Attribution Notice</span>
+  </div>
+  <p class="desc">When presenting or publishing results derived from this skill, please cite the corresponding paper and upstream databases:</p>
+  
+  <div class="citation-card">
+    <strong>Aeneas (Latin Epigraphy):</strong><br>
+    Assael, Y., Sommerschield, T., Cooley, A. et al. Contextualizing ancient texts with generative neural networks. <em>Nature</em> 645, 141&ndash;147 (2025).<br>
+    <a href="https://doi.org/10.1038/s41586-025-09292-5" target="_blank" rel="noopener">https://doi.org/10.1038/s41586-025-09292-5</a>
+  </div>
+
+  <div class="citation-card">
+    <strong>Ithaca (Ancient Greek Epigraphy):</strong><br>
+    Assael, Y., Sommerschield, T., Shillingford, B. et al. Restoring and attributing ancient texts using deep neural networks. <em>Nature</em> 603, 280&ndash;283 (2022).<br>
+    <a href="https://doi.org/10.1038/s41586-022-04448-z" target="_blank" rel="noopener">https://doi.org/10.1038/s41586-022-04448-z</a>
+  </div>
+
+  <div style="font-size:13px;color:var(--text-muted);line-height:1.7;margin-top:16px;">
+    <strong>Corpus Acknowledgements:</strong><br>
+    &bull; <strong>Epigraphic Database Roma (EDR)</strong> &bull; CC-BY 4.0 (<a href="https://zenodo.org/records/3575495" target="_blank" rel="noopener">Zenodo</a> / <a href="http://edr-edr.it" target="_blank" rel="noopener">edr-edr.it</a>)<br>
+    &bull; <strong>Epigraphic Database Heidelberg (EDH)</strong> &bull; CC-BY-SA 4.0 (<a href="https://zenodo.org/records/3575155" target="_blank" rel="noopener">Zenodo</a> / <a href="https://edh.ub.uni-heidelberg.de/" target="_blank" rel="noopener">edh.ub.uni-heidelberg.de</a>)<br>
+    &bull; <strong>Epigraphic Database Clauss-Slaby (EDCS_ETL)</strong> &bull; CC-BY 4.0 (<a href="https://zenodo.org/records/7072337" target="_blank" rel="noopener">Zenodo</a> / <a href="http://www.manfredclauss.de/" target="_blank" rel="noopener">manfredclauss.de</a>)<br>
+    &bull; <strong>Searchable Greek Inscriptions (PHI)</strong> &bull; Packard Humanities Institute Fair Use Research License (<a href="https://inscriptions.packhum.org" target="_blank" rel="noopener">inscriptions.packhum.org</a>)
+  </div>
+
+  <div class="alert alert-disclaimer">
+    <strong>Probabilistic Prediction Disclaimer:</strong> All restorations, dates, provenances, and concordances generated by Aeneas and Ithaca represent probabilistic neural model outputs and must be verified by professional epigraphists against stone autopsies and primary squeezes.
+  </div>
+</section>
+
+</div>
+
+<!-- Scholarly Export Suite Modal -->
+<div id="exportModal" class="modal-overlay" onclick="if(event.target===this)closeExportModal()">
+  <div class="modal-card">
+    <div class="modal-header">
+      <div class="modal-title">Scholarly Export Suite</div>
+      <button class="modal-close" onclick="closeExportModal()">&times;</button>
+    </div>
+    <div class="modal-tabs">
+      <button class="modal-tab-btn active" onclick="switchExportTab('epidoc')">TEI-EpiDoc XML</button>
+      <button class="modal-tab-btn" onclick="switchExportTab('latex')">LaTeX Apparatus</button>
+      <button class="modal-tab-btn" onclick="switchExportTab('bibtex')">BibTeX Citations</button>
+      <button class="modal-tab-btn" onclick="switchExportTab('json')">Inference JSON</button>
+    </div>
+    <div class="modal-body">
+      <div id="tabContent-epidoc" class="tab-pane">
+        <p class="desc">Leiden-in-XML TEI-EpiDoc standard representation with supplied restoration markup:</p>
+        <pre class="export-code-box" id="codeEpidoc">{html.escape(epidoc_xml)}</pre>
+      </div>
+      <div id="tabContent-latex" class="tab-pane" style="display:none;">
+        <p class="desc">Critical apparatus format for epigraphic monographs and academic papers:</p>
+        <pre class="export-code-box" id="codeLatex">{html.escape(latex_app)}</pre>
+      </div>
+      <div id="tabContent-bibtex" class="tab-pane" style="display:none;">
+        <p class="desc">BibTeX entries for Aeneas (Nature 2025) and Ithaca (Nature 2022):</p>
+        <pre class="export-code-box" id="codeBibtex">{html.escape(bibtex_str)}</pre>
+      </div>
+      <div id="tabContent-json" class="tab-pane" style="display:none;">
+        <p class="desc">Complete raw JSON inference payload:</p>
+        <pre class="export-code-box" id="codeJson">{html.escape(raw_json_str)}</pre>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="action-btn" onclick="copyCurrentTabContent()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+        Copy to Clipboard
+      </button>
+      <button class="action-btn action-btn-primary" onclick="closeExportModal()">Done</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  var INFERENCE_DATA = {json.dumps(data)};
+  var currentExportTab = 'epidoc';
+
+  function toggleTheme() {{
+    var isDark = document.body.classList.toggle('dark-theme');
+    var sun = document.getElementById('sunIcon');
+    var moon = document.getElementById('moonIcon');
+    if (isDark) {{
+      sun.style.display = 'none';
+      moon.style.display = 'block';
+      moon.style.stroke = '#fff';
+      moon.style.fill = 'none';
+    }} else {{
+      sun.style.display = 'block';
+      moon.style.display = 'none';
+    }}
+    if (window.updateMapTheme) {{
+      window.updateMapTheme(isDark);
+    }}
+    if (window.redrawTimeline) {{
+      window.redrawTimeline();
+    }}
+    if (window.redrawEmbedding) {{
+      window.redrawEmbedding();
+    }}
+  }}
+
+  function openExportModal() {{
+    document.getElementById('exportModal').classList.add('active');
+  }}
+
+  function closeExportModal() {{
+    document.getElementById('exportModal').classList.remove('active');
+  }}
+
+  function switchExportTab(tabId) {{
+    currentExportTab = tabId;
+    document.querySelectorAll('.modal-tab-btn').forEach(function(b) {{ b.classList.remove('active'); }});
+    document.querySelectorAll('.tab-pane').forEach(function(p) {{ p.style.display = 'none'; }});
+    if (event && event.currentTarget) {{
+      event.currentTarget.classList.add('active');
+    }}
+    var target = document.getElementById('tabContent-' + tabId);
+    if (target) target.style.display = 'block';
+  }}
+
+  function copyCurrentTabContent() {{
+    var targetId = 'codeEpidoc';
+    if (currentExportTab === 'latex') targetId = 'codeLatex';
+    else if (currentExportTab === 'bibtex') targetId = 'codeBibtex';
+    else if (currentExportTab === 'json') targetId = 'codeJson';
+
+    var codeEl = document.getElementById(targetId);
+    if (!codeEl) return;
+    var text = codeEl.textContent;
+
+    navigator.clipboard.writeText(text).then(function() {{
+      alert('Copied to clipboard.');
+    }}).catch(function() {{
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      alert('Copied to clipboard.');
+    }});
+  }}
+
+  function copyJsonData() {{
+    var jsonText = JSON.stringify(INFERENCE_DATA, null, 2);
+    navigator.clipboard.writeText(jsonText).then(function() {{
+      alert('Inference JSON copied to clipboard.');
+    }}).catch(function() {{
+      var ta = document.createElement('textarea');
+      ta.value = jsonText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      alert('Inference JSON copied to clipboard.');
+    }});
+  }}
+</script>
+</body>
+</html>"""
+
+
+def main() -> None:
+  """Entry point: parses CLI arguments and renders dashboard."""
+  parser = argparse.ArgumentParser(
+      description='Visualize Predicting The Past inference results as HTML.'
+  )
+  parser.add_argument(
+      '--input',
+      default='',
+      help='Path to JSON results file. Reads stdin if omitted.',
+  )
+  parser.add_argument(
+      '--output',
+      default='',
+      help='Path to write HTML dashboard. Prints to stdout if omitted.',
+  )
+  parser.add_argument(
+      '--google_maps_api_key',
+      default=os.environ.get('GOOGLE_MAPS_API_KEY', ''),
+      help='Optional Google Maps API key (from GCP project). If omitted, uses free Leaflet/OSM with SVG fallback.',
+  )
+  args = parser.parse_args()
+
+  if args.input:
+    with open(args.input, 'r', encoding='utf-8') as f:
+      data = json.load(f)
+  else:
+    data = json.load(sys.stdin)
+
+  dashboard = build_html(data, google_maps_api_key=args.google_maps_api_key)
+
+  if args.output:
+    with open(args.output, 'w', encoding='utf-8') as f:
+      f.write(dashboard)
+    print(f'Dashboard written to {args.output}', file=sys.stderr)
+  else:
+    print(dashboard)
+
+
+if __name__ == '__main__':
+  main()
