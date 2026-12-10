@@ -15,19 +15,32 @@
 """Unit tests for Legal Guard verification and license file creation."""
 
 import os
-from run_pipeline import check_and_enforce_legal_guard, _PROJECT_ROOT
+from run_pipeline import check_and_enforce_legal_guard
 
 
-def test_check_and_enforce_legal_guard():
-  license_file = os.path.join(
-      _PROJECT_ROOT, '.licenses', 'predictingthepast-visualize_LICENSE.txt'
+def test_check_and_enforce_legal_guard_first_and_second_run(
+    tmp_path, monkeypatch, capsys
+):
+  monkeypatch.chdir(tmp_path)
+  license_file = (
+      tmp_path / '.licenses' / 'predictingthepast-visualize_LICENSE.txt'
   )
-  check_and_enforce_legal_guard()
-  assert os.path.isfile(license_file)
+  assert not license_file.exists()
 
-  with open(license_file, 'r', encoding='utf-8') as f:
-    content = f.read()
-    assert "License and Terms Accepted:" in content
-    assert "Ithaca (Ancient Greek)" in content
-    assert "Aeneas (Latin)" in content
-    assert "Epigraphic Database Heidelberg" in content
+  # First run: emits notice to stderr and records acceptance file in CWD.
+  check_and_enforce_legal_guard()
+  first_err = capsys.readouterr().err
+  assert "LICENSE & CITATION NOTICE" in first_err
+  assert license_file.is_file()
+
+  content = license_file.read_text(encoding='utf-8')
+  assert "License and Terms Accepted:" in content
+  assert "Ithaca (Ancient Greek)" in content
+  assert "Aeneas (Latin)" in content
+  assert "Epigraphic Database Heidelberg" in content
+
+  # Second run: idempotent, does not re-emit notice or overwrite timestamp.
+  check_and_enforce_legal_guard()
+  second_err = capsys.readouterr().err
+  assert second_err == ""
+  assert license_file.read_text(encoding='utf-8') == content

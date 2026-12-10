@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .eggs/
+.pytest_cache/
 build/
 dist/
 .venv/
@@ -10,6 +11,11 @@ venv/
 env/
 .health-venv/
 .python-version
+
+# --- Skill Runtime Outputs & Legal Acceptance ---
+.licenses/
+output/
+results/
 
 # --- Jupyter / Colab ---
 .ipynb_checkpoints/

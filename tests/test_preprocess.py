@@ -14,6 +14,9 @@
 
 """Unit tests for scripts/preprocess.py."""
 
+import os
+import subprocess
+import sys
 import pytest
 from preprocess import (
     strip_accents,
@@ -92,3 +95,89 @@ def test_preprocess_greek_cleaning():
   allowed = set(GREEK_ALPHABET + SPECIAL_CHARS)
   for c in cleaned:
     assert c in allowed, f"Unexpected character {c!r} in cleaned Greek"
+
+
+def test_preprocess_latin_leiden_brackets_before_numerals():
+  raw = "a[v]gustus fil[i]us [c]aesar dom[i]n[i] te[m]plum vi[x]it legio XIV"
+  cleaned = preprocess_latin(raw)
+  assert cleaned == "avgustus filius caesar domini templum vixit legio 0"
+  # Idempotence check
+  assert preprocess_latin(cleaned) == cleaned
+
+
+def test_preprocess_cli_fail_closed_flags_and_invalid_gaps(project_root):
+  script = os.path.join(project_root, "scripts", "preprocess.py")
+
+  # Empty --input fails closed instead of open(None)
+  res = subprocess.run(
+      [sys.executable, script, "--language=latin", "--input="],
+      capture_output=True,
+      text=True,
+  )
+  assert res.returncode == 1
+  assert "ERROR:" in res.stderr
+
+  # Empty --output_file fails closed instead of writing stdout
+  res = subprocess.run(
+      [
+          sys.executable,
+          script,
+          "--language=latin",
+          "--input=primurudem basilia donat in templum martis",
+          "--output_file=",
+      ],
+      capture_output=True,
+      text=True,
+  )
+  assert res.returncode == 1
+  assert "ERROR:" in res.stderr
+
+  # Invalid gap markers (##, ?#, #?) fail closed
+  for bad in ("donat in ##rtis", "donat in ?#rtis", "donat in #?rtis"):
+    res = subprocess.run(
+        [sys.executable, script, "--language=latin", f"--input={bad}"],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 1
+    assert "ERROR:" in res.stderr
+
+
+def test_preprocess_cli_utf8_stdio_and_bom_input(tmp_path, project_root):
+  script = os.path.join(project_root, "scripts", "preprocess.py")
+
+  # Simulate Windows cp1252 console encoding with Greek text
+  env = os.environ.copy()
+  env["PYTHONIOENCODING"] = "cp1252"
+  res = subprocess.run(
+      [
+          sys.executable,
+          script,
+          "--language=greek",
+          "--input=ἔτους σ μηνὸς πανήμου ἀγαθῇ τύχῃ",
+      ],
+      capture_output=True,
+      env=env,
+  )
+  assert res.returncode == 0, res.stderr.decode("utf-8", errors="replace")
+  out = res.stdout.decode("utf-8")
+  assert "ετους" in out
+  assert "πανημου" in out
+
+  # BOM-prefixed input file
+  bom_file = tmp_path / "bom.txt"
+  bom_file.write_bytes(b"\xef\xbb\xbfPrimurudem basilia donat in templum martis")
+  res2 = subprocess.run(
+      [
+          sys.executable,
+          script,
+          "--language=latin",
+          f"--input_file={bom_file}",
+      ],
+      capture_output=True,
+      text=True,
+      encoding="utf-8",
+  )
+  assert res2.returncode == 0
+  assert not res2.stdout.startswith("\ufeff")
+  assert "primurudem basilia" in res2.stdout

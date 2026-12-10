@@ -36,6 +36,7 @@ windows and attribution scores are averaged across all windows.
 import argparse
 import functools
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -247,6 +248,11 @@ def split_into_windows(
   Returns:
     List of text windows.
   """
+  if max_len < _MIN_LEN:
+    raise ValueError(f'max_len must be >= {_MIN_LEN}, got {max_len}')
+  if not (0.0 <= overlap < 1.0):
+    raise ValueError(f'overlap must be in [0.0, 1.0), got {overlap}')
+
   if len(text) <= max_len:
     return [text]
 
@@ -257,7 +263,9 @@ def split_into_windows(
     if len(window) < _MIN_LEN:
       if windows:
         new_start = max(0, len(text) - max_len)
-        windows[-1] = text[new_start:]
+        tail = text[new_start:]
+        if tail != windows[-1]:
+          windows.append(tail)
       break
     windows.append(window)
     if start + max_len >= len(text):
@@ -318,33 +326,53 @@ def average_attributions(
   return averaged
 
 
-def _download_model_file(url: str, dest_path: str):
-  """Downloads a model file from a URL to a local path."""
+def _download_model_file(url: str, dest_path: str) -> None:
+  """Downloads a model file atomically from a URL to a local path."""
   print(f'[*] Downloading {url} to {dest_path}...', file=sys.stderr)
 
+  parent = os.path.dirname(os.path.abspath(dest_path))
+  os.makedirs(parent, exist_ok=True)
+  tmp_path = f'{dest_path}.part.{os.getpid()}'
   try:
-    with urllib.request.urlopen(url, timeout=30) as resp:
-      os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-      with open(dest_path, 'wb') as f:
+    with urllib.request.urlopen(url, timeout=60) as resp:
+      with open(tmp_path, 'wb') as f:
         while True:
-          chunk = resp.read(8192)
+          chunk = resp.read(65536)
           if not chunk:
             break
           f.write(chunk)
+    os.replace(tmp_path, dest_path)
     print(f'[*] Successfully downloaded to {dest_path}', file=sys.stderr)
-  except urllib.error.URLError as e:
-    print(f'Error downloading model file: {e}', file=sys.stderr)
+  except (
+      urllib.error.URLError,
+      http.client.HTTPException,
+      TimeoutError,
+      OSError,
+  ) as e:
+    if os.path.exists(tmp_path):
+      os.remove(tmp_path)
+    print(
+        f'ERROR: Failed downloading model file {url}: {e}', file=sys.stderr
+    )
     sys.exit(1)
+  except BaseException:
+    if os.path.exists(tmp_path):
+      os.remove(tmp_path)
+    raise
 
 
 def _load_resources(
     args: argparse.Namespace,
 ) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
-  """Loads the model checkpoint, dataset, and retrieval embeddings."""
+  """Loads the model checkpoint, and dataset/retrieval embeddings if needed."""
   from predictingthepast.eval import inference
 
   files = _LATIN_FILES if args.language == 'latin' else _GREEK_FILES
-  for _, filename in files.items():
+  needed_keys = ['checkpoint'] + (
+      ['dataset', 'retrieval'] if args.contextualize else []
+  )
+  for key in needed_keys:
+    filename = files[key]
     path = os.path.join(args.models_dir, filename)
     if not os.path.isfile(path):
       url = f'{GCS_BASE}/{filename}'
@@ -356,12 +384,15 @@ def _load_resources(
       checkpoint_path, args.language
   )
 
-  dataset_path = os.path.join(args.models_dir, files['dataset'])
-  retrieval_path = os.path.join(args.models_dir, files['retrieval'])
-  print(f'Loading dataset from {dataset_path}...', file=sys.stderr)
-  dataset = inference.load_dataset(dataset_path)
-  print(f'Loading retrieval from {retrieval_path}...', file=sys.stderr)
-  retrieval = inference.load_retrieval(retrieval_path)
+  dataset = None
+  retrieval = None
+  if args.contextualize:
+    dataset_path = os.path.join(args.models_dir, files['dataset'])
+    retrieval_path = os.path.join(args.models_dir, files['retrieval'])
+    print(f'Loading dataset from {dataset_path}...', file=sys.stderr)
+    dataset = inference.load_dataset(dataset_path)
+    print(f'Loading retrieval from {retrieval_path}...', file=sys.stderr)
+    retrieval = inference.load_retrieval(retrieval_path)
 
   return model_config, region_map, alphabet, params, forward, dataset, retrieval
 
@@ -508,7 +539,7 @@ def _generate_mock_restoration(
   prediction_saliency = []
   for step_i, r_idx in enumerate(top_pred.get('restored', [])):
     step_chars = list(text)
-    for p in top_pred.get('restored', [])[:step_i]:
+    for p in top_pred.get('restored', [])[: step_i + 1]:
       step_chars[p] = top_pred['text'][p]
     sal_array = [round(0.02 + 0.90 * (rng.random() ** 4), 3) for _ in text]
     prediction_saliency.append({
@@ -565,7 +596,7 @@ def _generate_mock_contextualization(
           '348192',
           '3190',
           'In honorem domus divinae templum Martis et Victoriae restituit',
-          38,
+          53,
           'Roma',
           212,
           245,
@@ -576,7 +607,7 @@ def _generate_mock_contextualization(
           '489102',
           '3190',
           'Marti Augusto sacrum Titus Flavius basilicam ampliari curavit',
-          38,
+          53,
           'Roma',
           180,
           230,
@@ -587,8 +618,8 @@ def _generate_mock_contextualization(
           '158923',
           '1002',
           'Voto suscepto basiliam et signum Martis ponendum curavit',
-          22,
-          'Germania Inferior',
+          30,
+          'Germania inferior',
           170,
           235,
           'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD018492',
@@ -598,8 +629,8 @@ def _generate_mock_contextualization(
           '284719',
           '5421',
           'Deo Marti victori aram posuit pro salute sua et suorum',
-          35,
-          'Pannonia Superior',
+          49,
+          'Pannonia superior',
           195,
           260,
           'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD029481',
@@ -620,8 +651,8 @@ def _generate_mock_contextualization(
           '502918',
           '4210',
           'Iovi Optimo Maximo et Marti conservatori votum libens reddidit',
-          20,
-          'Gallia Narbonensis',
+          45,
+          'Narbonensis',
           160,
           210,
           'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD049281',
@@ -631,7 +662,7 @@ def _generate_mock_contextualization(
           '391820',
           '3190',
           'Victoriae Augustae et Marti Pacifero sacrum posuit',
-          38,
+          53,
           'Roma',
           190,
           250,
@@ -642,7 +673,7 @@ def _generate_mock_contextualization(
           '410291',
           '7491',
           'Dis Deabusque omnibus aram aramque templi Martis dedicavit',
-          8,
+          13,
           'Baetica',
           140,
           200,
@@ -656,7 +687,7 @@ def _generate_mock_contextualization(
           '201948',
           '1102',
           'εδοξεν τηι βουληι και τωι δημωι επαινεσαι τον στρατηγον',
-          12,
+          9,
           'Attica',
           -350,
           -300,
@@ -667,7 +698,7 @@ def _generate_mock_contextualization(
           '392019',
           '4401',
           'επι αρχοντος εν αθηναις μηνυτος πανημου αγαθηι τυχηι',
-          12,
+          9,
           'Attica',
           -320,
           -270,
@@ -678,8 +709,8 @@ def _generate_mock_contextualization(
           '491029',
           '3302',
           'βασιλευς πτολεμαιος θεος ευεργετης τον ναον ανεθηκεν',
-          1,
-          'Aegyptus',
+          30,
+          'Egypt and Nubia',
           -240,
           -200,
           'https://inscriptions.packhum.org/text/281940',
@@ -689,7 +720,7 @@ def _generate_mock_contextualization(
           '182940',
           '5501',
           'στεφανηφορου πασι θεοις ναον και αλσος καθιερωσαν',
-          18,
+          42,
           'Ionia',
           -210,
           -150,
@@ -700,7 +731,7 @@ def _generate_mock_contextualization(
           '581920',
           '6602',
           'ιερον απολλωνος πυθιου ψηφισμα δελφων εδοξεν',
-          14,
+          27,
           'Delphi',
           -380,
           -320,
@@ -711,7 +742,7 @@ def _generate_mock_contextualization(
           '291029',
           '2201',
           'θεοις μεγαλοις σαμοθραξι ευχαριστηριον ανεθηκεν',
-          45,
+          79,
           'Thrace',
           -200,
           -100,
@@ -722,7 +753,7 @@ def _generate_mock_contextualization(
           '601928',
           '7701',
           'δημος ο εφεσιων ετιμησεν χρυσωι στεφανωι τον πρεσβευτην',
-          18,
+          42,
           'Ionia',
           -180,
           -120,
@@ -733,7 +764,7 @@ def _generate_mock_contextualization(
           '381920',
           '8802',
           'μνημης χαριν ανεστησεν τον βωμον ευσεβειας ενεκεν',
-          28,
+          49,
           'Macedonia',
           -150,
           -50,
@@ -742,28 +773,25 @@ def _generate_mock_contextualization(
   ]
 
   pool = latin_samples if language == 'latin' else greek_samples
-  k = min(top_k, len(pool))
+  name_to_id = {n.lower(): idx for idx, n in enumerate(region_names)}
+  eligible = [
+      item
+      for item in pool
+      if not (
+          exclude_test_valid
+          and int(hashlib.md5(item[0].encode()).hexdigest(), 16) % 10 in (3, 4)
+      )
+  ]
 
   ids, ids_alt, texts, loc_ids, loc_names = [], [], [], [], []
   d_mins, d_maxs, partner_links, scores = [], [], [], []
 
   base_score = 0.985
-  for i in range(k):
-    item = pool[i % len(pool)]
-    rec_num = item[0]
-    tmid = item[1]
-    geoid = item[2]
-    txt = item[3]
-    lid = item[4]
-    lname = item[5]
-    dmin = item[6]
-    dmax = item[7]
-    plink = item[8]
-
-    # Test/valid filtering simulation: exclude if internal ID would end in 3/4
-    simulated_internal_id = int(hashlib.md5(rec_num.encode()).hexdigest(), 16)
-    if exclude_test_valid and (simulated_internal_id % 10 in (3, 4)):
-      continue
+  for i, item in enumerate(eligible[:top_k]):
+    rec_num, tmid, geoid, txt, fallback_lid, lname, dmin, dmax, plink = item
+    lid = name_to_id.get(lname.lower(), fallback_lid)
+    if 0 <= lid < len(region_names):
+      lname = region_names[lid]
 
     score = round(base_score - (i * 0.035) - (0.01 * rng.random()), 3)
     ids.append(rec_num)
@@ -844,7 +872,9 @@ def _process_mock(
   final_attr = None
   if args.attribute:
     if len(windows) > 1:
-      final_attr = average_attributions(all_attr)
+      final_attr = _enrich_attribution(
+          average_attributions(all_attr), region_names
+      )
     else:
       final_attr = all_attr[0] if all_attr else None
 
@@ -1067,7 +1097,7 @@ def _handle_output(
 
   print('\n=========================\n', file=sys.stderr)
 
-  if args.output_json:
+  if args.output_json is not None:
     with open(args.output_json, 'w', encoding='utf-8') as f:
       json.dump(output, f, indent=2)
   else:
@@ -1086,15 +1116,17 @@ def _parse_args() -> argparse.Namespace:
       help='Language of the input text.',
   )
   input_group = parser.add_mutually_exclusive_group(required=True)
-  input_group.add_argument('--input', help='Input text string.')
-  input_group.add_argument('--input_file', help='Path to input text file.')
+  input_group.add_argument('--input', default=None, help='Input text string.')
+  input_group.add_argument(
+      '--input_file', default=None, help='Path to input text file.'
+  )
   parser.add_argument(
       '--models_dir',
       default=_MODELS_DIR,
       help='Directory containing model files.',
   )
   parser.add_argument(
-      '--output_json', default='', help='Save combined JSON to file.'
+      '--output_json', default=None, help='Save combined JSON to file.'
   )
   parser.add_argument('--restore_beam_width', type=int, default=100)
   parser.add_argument('--restore_max_len', type=int, default=15)
@@ -1155,6 +1187,11 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
   """Entry point: parses args, loads models or mock engine, and outputs."""
+  if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+  if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
   args = _parse_args()
 
   if not (args.attribute or args.contextualize or args.restore or args.embedding):
@@ -1165,10 +1202,37 @@ def main() -> None:
     )
     sys.exit(1)
 
-  if args.input:
+  if not (0.0 <= args.window_overlap < 1.0):
+    print(
+        f'ERROR: --window_overlap must be in [0.0, 1.0), got {args.window_overlap}.',
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+  for flag, val in (
+      ('--restore_beam_width', args.restore_beam_width),
+      ('--restore_max_len', args.restore_max_len),
+      ('--restore_temperature', args.restore_temperature),
+      ('--contextualize_top_k', args.contextualize_top_k),
+  ):
+    if val <= 0:
+      print(f'ERROR: {flag} must be > 0, got {val}.', file=sys.stderr)
+      sys.exit(1)
+
+  if args.output_json is not None and not args.output_json.strip():
+    print('ERROR: --output_json path cannot be empty.', file=sys.stderr)
+    sys.exit(1)
+
+  if args.input is not None:
+    if not args.input.strip():
+      print('ERROR: --input cannot be empty.', file=sys.stderr)
+      sys.exit(1)
     text = args.input
   else:
-    with open(args.input_file, 'r', encoding='utf-8') as f:
+    if not args.input_file or not args.input_file.strip():
+      print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
+      sys.exit(1)
+    with open(args.input_file, 'r', encoding='utf-8-sig') as f:
       text = f.read()
 
   if args.restore and ('?' not in text and '#' not in text):
@@ -1229,12 +1293,15 @@ def main() -> None:
           _enrich_contextualization(c, region_names_list) for c in all_ctx
       ]
     else:
-      final_ctx = [None] * len(all_ctx)
+      final_ctx = None
 
     embedding = None
     if args.embedding:
       embedding = generate_embedding(
-          text=text, forward=forward, params=params, alphabet=alphabet
+          text=windows[0] if windows else text,
+          forward=forward,
+          params=params,
+          alphabet=alphabet,
       )
 
   output = {

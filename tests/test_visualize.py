@@ -15,6 +15,9 @@
 """Unit tests for scripts/visualize_results.py."""
 
 import json
+import os
+import subprocess
+import sys
 import pytest
 from visualize_results import (
     bce_ce,
@@ -28,6 +31,7 @@ from visualize_results import (
     generate_bibtex,
     render_stone_simulator,
     render_bivariate_saliency_matrix,
+    render_contextualization_section,
     render_embedding_projection_section,
     render_map_section,
     build_html,
@@ -280,5 +284,264 @@ def test_build_html_dashboard_gmaps():
   }
 
   html_out = build_html(mock_data, google_maps_api_key="AIzaMockKey123")
-  assert "maps.googleapis.com/maps/api/js?key=AIzaMockKey123" in html_out
+  assert "maps.googleapis.com/maps/api/js?key=AIzaMockKey123&callback=initGoogleMap" in html_out
   assert "Google Maps API (GCP Project Authenticated)" in html_out
+  assert "window.initGoogleMap = function()" in html_out
+  assert "window.gm_authFailure = showSvgMapFallback" in html_out
+  assert "renderGoogleMarkersAndArcs();" in html_out
+
+
+def test_gmaps_key_url_encoded():
+  mock_data = {
+      "attribution": {
+          "input_text": "primurudem basilia donat in templum martis",
+          "locations": [{"location_id": 53, "location_name": "Roma", "score": 0.65}],
+          "top_year": 225,
+      },
+      "num_windows": 1,
+  }
+  html_out = build_html(mock_data, google_maps_api_key="AIzaKey&callback=evil#frag")
+  assert "key=AIzaKey%26callback%3Devil%23frag&callback=initGoogleMap" in html_out
+  assert "&callback=evil" not in html_out
+
+
+def test_xss_and_script_breakout_protection():
+  evil = "</script><script>alert(1)</script>"
+  mock_data = {
+      "attribution": {
+          "input_text": evil,
+          "locations": [{"location_id": 53, "location_name": "Roma", "score": 0.7}],
+          "year_scores": [0.5],
+          "year_distribution": {"225": 0.5},
+          "top_year": "225;alert(9)",
+          "weighted_average_year": "bad",
+      },
+      "contextualize": [
+          {
+              "ids": [evil],
+              "ids_alt": [
+                  {
+                      "TMid": '1" onclick="alert(3)',
+                      "<img src=x>": "<b>bad</b>",
+                  }
+              ],
+              "text": [evil],
+              "location_ids": [53],
+              "location_names": ["Roma"],
+              "date_min": [100],
+              "date_max": [200],
+              "partner_link": ["javascript:alert(2)"],
+              "score": [0.9],
+          }
+      ],
+      "num_windows": 1,
+  }
+  html_out = build_html(mock_data)
+  assert "</script><script>alert(1)</script>" not in html_out
+  assert "\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e" in html_out
+  assert 'href="javascript:alert(2)"' not in html_out
+  assert "View Inscription Record" not in html_out
+  assert 'onclick="alert(3)"' not in html_out
+  assert "https://www.trismegistos.org/text/1%22%20onclick%3D%22alert%283%29" in html_out
+  assert "&lt;img src=x&gt;: &lt;b&gt;bad&lt;/b&gt;" in html_out
+  assert "escapeHtml(m.name)" in html_out
+  assert "var topYear = 0;" in html_out
+  assert "var avgYear = 0;" in html_out
+
+
+def test_multi_window_none_guards():
+  data = {
+      "attribution": None,
+      "restoration": [
+          None,
+          {
+              "input_text": "primurudem basilia donat in ??????????rtis",
+              "top_prediction": "primurudem basilia donat in templum martis",
+              "missing": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37],
+              "predictions": [
+                  {
+                      "text": "primurudem basilia donat in templum martis",
+                      "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37],
+                      "score": 0.9,
+                  }
+              ],
+          },
+      ],
+      "contextualize": [None],
+      "num_windows": 2,
+  }
+  xml = generate_epidoc_xml(data)
+  assert "<supplied reason=\"lost\">templum ma</supplied>" in xml
+  latex = generate_latex_apparatus(data)
+  assert "TEMPLUM MARTIS" in latex
+  assert render_contextualization_section([None]) == ""
+  assert render_map_section(None, [None]) == ""
+
+  html_out = build_html(data)
+  assert "Epigraphic Parallels" not in html_out
+  assert "epigraphicStone" in html_out
+
+
+def test_variable_length_hash_gap_uses_restored_indices():
+  # Input has single '#' at index 28, but top_prediction restores 10 chars [28..37]
+  data = {
+      "attribution": {
+          "locations": [{"location_name": "Roma", "score": 0.8}],
+          "top_year": 200,
+      },
+      "restoration": [
+          {
+              "input_text": "primurudem basilia donat in #rtis",
+              "top_prediction": "primurudem basilia donat in templum martis",
+              "missing": [28],
+              "predictions": [
+                  {
+                      "text": "primurudem basilia donat in templum martis",
+                      "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37],
+                      "score": 0.91,
+                  }
+              ],
+          }
+      ],
+      "num_windows": 1,
+  }
+  xml = generate_epidoc_xml(data)
+  assert "<supplied reason=\"lost\">templum ma</supplied>" in xml
+  html_out = build_html(data)
+  assert html_out.count('class="stone-char stone-restored"') == 10
+
+
+def test_latex_escaping_and_clipboard_and_event_handlers():
+  data = {
+      "attribution": {
+          "locations": [{"location_name": "Roma & Latium_100%", "score": 0.85}],
+          "top_year": 225,
+          "weighted_average_year": 230,
+      },
+      "restoration": [
+          {
+              "input_text": "donat in #rtis_test {a}\\b",
+              "top_prediction": "donat in templum_martis",
+              "missing": [9],
+              "predictions": [
+                  {
+                      "text": "donat in templum_martis",
+                      "restored": [9, 10, 11],
+                      "score": 0.9,
+                  }
+              ],
+          }
+      ],
+      "num_windows": 1,
+  }
+  latex = generate_latex_apparatus(data)
+  assert r"donat in \#rtis\_test \{a\}\textbackslash{}b" in latex
+  assert r"Roma \& Latium\_100\%" in latex
+
+  html_out = build_html(data)
+  assert "if (navigator.clipboard && navigator.clipboard.writeText)" in html_out
+  assert "fallbackCopy(" in html_out
+  assert "onclick=\"setEpochFilter(this," in html_out
+  assert "onclick=\"switchExportTab(this," in html_out
+  assert "event.currentTarget" not in html_out
+
+
+def test_dark_theme_tiles_not_double_inverted_and_word_boundary_saliency():
+  attr = {
+      "input_text": "art martis",
+      # "art" (0..2) has low date saliency 0.10; "martis" (4..9) has high 0.90
+      "date_saliency": [0.10, 0.10, 0.10, 0.0, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90],
+      "location_saliency": [0.10] * 10,
+      "locations": [{"location_id": 53, "location_name": "Roma", "score": 0.8}],
+      "top_year": 200,
+  }
+  sal_html = render_bivariate_saliency_matrix(attr)
+  assert "Art (0.10)" in sal_html
+  assert "Art (0.50)" not in sal_html
+  assert "Martis (0.90)" in sal_html
+
+  html_out = build_html({"attribution": attr, "num_windows": 1})
+  assert "body.dark-theme .leaflet-tile" not in html_out
+
+
+def test_visualize_cli_fail_closed_bom_and_windows_stdio(tmp_path, project_root):
+  script = os.path.join(project_root, "scripts", "visualize_results.py")
+
+  # Empty --input and --output fail closed
+  res_in = subprocess.run(
+      [sys.executable, script, "--input="], capture_output=True, text=True
+  )
+  assert res_in.returncode == 1
+  assert "ERROR:" in res_in.stderr
+
+  valid_json = tmp_path / "valid.json"
+  valid_json.write_text(json.dumps({"num_windows": 1}), encoding="utf-8")
+  res_out = subprocess.run(
+      [sys.executable, script, f"--input={valid_json}", "--output="],
+      capture_output=True,
+      text=True,
+  )
+  assert res_out.returncode == 1
+  assert "ERROR:" in res_out.stderr
+
+  # Non-object JSON fails closed
+  list_json = tmp_path / "list.json"
+  list_json.write_text("[1, 2, 3]", encoding="utf-8")
+  res_list = subprocess.run(
+      [sys.executable, script, f"--input={list_json}"],
+      capture_output=True,
+      text=True,
+  )
+  assert res_list.returncode == 1
+  assert "Expected JSON object" in res_list.stderr
+
+  # BOM-prefixed JSON file parses cleanly
+  bom_json = tmp_path / "bom.json"
+  bom_json.write_bytes(b"\xef\xbb\xbf" + json.dumps({"num_windows": 1}).encode("utf-8"))
+  res_bom = subprocess.run(
+      [sys.executable, script, f"--input={bom_json}"],
+      capture_output=True,
+  )
+  assert res_bom.returncode == 0
+  assert "<!DOCTYPE html>" in res_bom.stdout.decode("utf-8")
+
+  # Windows cp1252 / cp437 stdio with Greek, em-dash, and space restoration (⎵)
+  greek_payload = json.dumps(
+      {
+          "attribution": {
+              "input_text": "ετους σ μηνος πανημου αγαθηι τυχηι",
+              "locations": [{"location_id": 9, "location_name": "Attica", "score": 0.9}],
+              "top_year": -330,
+          },
+          "restoration": [
+              {
+                  "input_text": "ετους?μηνος",
+                  "top_prediction": "ετους μηνος",
+                  "missing": [5],
+                  "predictions": [
+                      {"text": "ετους μηνος", "restored": [5], "score": 0.95}
+                  ],
+                  "prediction_saliency": [
+                      {"text": "ετους μηνος", "restored_idx": 5, "saliency": [0.1] * 11}
+                  ],
+              }
+          ],
+          "num_windows": 1,
+      },
+      ensure_ascii=False,
+  ).encode("utf-8")
+
+  for encoding_name in ("cp1252", "cp437"):
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = encoding_name
+    res_win = subprocess.run(
+        [sys.executable, script],
+        input=greek_payload,
+        capture_output=True,
+        env=env,
+    )
+    assert res_win.returncode == 0, res_win.stderr.decode("utf-8", errors="replace")
+    decoded = res_win.stdout.decode("utf-8")
+    assert "Predicting The Past — Epigraphic Intelligence Dashboard" in decoded
+    assert "ετους" in decoded
+    assert "⎵" in decoded

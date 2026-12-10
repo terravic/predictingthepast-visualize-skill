@@ -109,7 +109,7 @@ python3 scripts/run_pipeline.py \
 - `output/results.json`: Structured JSON containing predictions, saliency arrays, and metadata.
 - `output/dashboard.html`: Standalone interactive HTML dashboard.
 
-### Running Modular Scripts Independually
+### Running Modular Scripts Independently
 Each analysis step can also be run as a standalone script:
 
 ```bash

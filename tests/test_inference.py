@@ -15,14 +15,27 @@
 """Unit tests for scripts/run_inference.py."""
 
 import argparse
+import http.client
+import json
+import os
+import subprocess
+import sys
+import types
+import urllib.error
 import pytest
+import run_inference
 from run_inference import (
     split_into_windows,
     _year_bin_to_year,
     average_attributions,
     _process_mock,
     _load_region_names,
+    _download_model_file,
+    _generate_mock_restoration,
+    _generate_mock_contextualization,
+    _load_resources,
 )
+from visualize_results import _load_location_coordinates
 
 
 def test_year_bin_conversion():
@@ -130,3 +143,272 @@ def test_average_attributions():
   assert averaged is not None
   assert averaged['year_scores'] == pytest.approx([0.2, 0.4])
   assert averaged['locations'][0]['score'] == pytest.approx(0.6)
+
+
+def test_split_into_windows_zero_overlap_preserves_all_chars():
+  # 1015 chars with max_len=500, overlap=0.0 previously dropped text[500:515]
+  text = "".join(chr(ord("a") + (i % 26)) for i in range(1015))
+  unique_slice = "UNIQUEFIFTEEN!!"
+  text = text[:500] + unique_slice + text[515:]
+  windows = split_into_windows(text, max_len=500, overlap=0.0)
+  assert len(windows) == 3
+  assert all(25 <= len(w) <= 500 for w in windows)
+  assert any(unique_slice in w for w in windows)
+  assert windows[-1].endswith(text[-15:])
+
+
+def test_split_into_windows_invalid_bounds():
+  with pytest.raises(ValueError, match="overlap"):
+    split_into_windows("a" * 800, max_len=500, overlap=-0.1)
+  with pytest.raises(ValueError, match="overlap"):
+    split_into_windows("a" * 800, max_len=500, overlap=1.0)
+  with pytest.raises(ValueError, match="max_len"):
+    split_into_windows("a" * 800, max_len=10, overlap=0.2)
+
+
+def test_multi_window_mock_refreshes_year_distribution():
+  args = argparse.Namespace(
+      language="latin",
+      attribute=True,
+      restore=False,
+      contextualize=False,
+      embedding=False,
+      restore_beam_width=10,
+      contextualize_top_k=5,
+      contextualize_exclude_test_valid=False,
+  )
+  w1 = "imperator caesar marcus aurelius antoninus augustus pontifex"
+  w2 = "basilia donat in templum martis votum solvit libens merito"
+  final_attr, _, _, _ = _process_mock([w1, w2], args)
+  assert final_attr is not None
+  scores = final_attr["year_scores"]
+  dist = final_attr["year_distribution"]
+  for i, sc in enumerate(scores):
+    yr_key = str(_year_bin_to_year(i))
+    assert dist[yr_key] == pytest.approx(sc)
+
+
+def test_mock_restoration_saliency_no_off_by_one(synthetic_latin_text):
+  res = _generate_mock_restoration(synthetic_latin_text, "latin", beam_width=5)
+  top_text = res["predictions"][0]["text"]
+  sal_entries = res["prediction_saliency"]
+  assert len(sal_entries) == len(res["missing"])
+  for entry in sal_entries:
+    idx = entry["restored_idx"]
+    assert entry["text"][idx] == top_text[idx]
+    assert entry["text"][idx] != "?"
+
+
+def test_mock_contextualization_regions_and_exclude_test_valid():
+  coords = _load_location_coordinates()
+  for lang in ("latin", "greek"):
+    region_names = _load_region_names(lang)
+    ctx = _generate_mock_contextualization(
+        "sample text for region validation check",
+        lang,
+        region_names,
+        top_k=10,
+        exclude_test_valid=False,
+    )
+    for lid, lname in zip(ctx["location_ids"], ctx["location_names"]):
+      assert 0 <= lid < len(region_names)
+      assert region_names[lid] == lname
+      assert lname in coords or lname.lower() in coords
+
+  # exclude_test_valid filters before slicing top_k
+  latin_regions = _load_region_names("latin")
+  ctx_filtered = _generate_mock_contextualization(
+      "sample text",
+      "latin",
+      latin_regions,
+      top_k=5,
+      exclude_test_valid=True,
+  )
+  assert len(ctx_filtered["ids"]) == 5
+
+
+def test_download_model_file_atomic_and_cleanup(tmp_path, monkeypatch):
+  dest = tmp_path / "model.pkl"
+
+  # Simulate mid-stream IncompleteRead failure: must clean up temp file & exit 1
+  class BrokenResponse:
+    def __init__(self):
+      self.calls = 0
+
+    def read(self, _n):
+      self.calls += 1
+      if self.calls == 1:
+        return b"partial-bytes"
+      raise http.client.IncompleteRead(b"partial-bytes")
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *_):
+      return False
+
+  monkeypatch.setattr(
+      run_inference.urllib.request, "urlopen", lambda _u, timeout=60: BrokenResponse()
+  )
+  with pytest.raises(SystemExit) as exc:
+    _download_model_file("https://example.invalid/model.pkl", str(dest))
+  assert exc.value.code == 1
+  assert not dest.exists()
+  assert list(tmp_path.glob("*.part.*")) == []
+
+  # Simulate TimeoutError: caught cleanly, exits 1
+  def raise_timeout(_u, timeout=60):
+    raise TimeoutError("timed out")
+
+  monkeypatch.setattr(run_inference.urllib.request, "urlopen", raise_timeout)
+  with pytest.raises(SystemExit) as exc2:
+    _download_model_file("https://example.invalid/model.pkl", str(dest))
+  assert exc2.value.code == 1
+  assert not dest.exists()
+
+  # Simulate successful download to a bare filename (empty dirname)
+  class GoodResponse:
+    def __init__(self):
+      self.done = False
+
+    def read(self, _n):
+      if self.done:
+        return b""
+      self.done = True
+      return b"complete-model-payload"
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *_):
+      return False
+
+  monkeypatch.chdir(tmp_path)
+  monkeypatch.setattr(
+      run_inference.urllib.request, "urlopen", lambda _u, timeout=60: GoodResponse()
+  )
+  _download_model_file("https://example.invalid/bare.pkl", "bare.pkl")
+  assert (tmp_path / "bare.pkl").read_bytes() == b"complete-model-payload"
+  assert list(tmp_path.glob("*.part.*")) == []
+
+
+def test_load_resources_skips_dataset_without_contextualize(tmp_path, monkeypatch):
+  downloaded = []
+  loaded_dataset = []
+  loaded_retrieval = []
+
+  fake_inference = types.SimpleNamespace(
+      load_dataset=lambda p: loaded_dataset.append(p),
+      load_retrieval=lambda p: loaded_retrieval.append(p),
+  )
+  fake_eval = types.SimpleNamespace(inference=fake_inference)
+  fake_pkg = types.SimpleNamespace(eval=fake_eval)
+  monkeypatch.setitem(sys.modules, "predictingthepast", fake_pkg)
+  monkeypatch.setitem(sys.modules, "predictingthepast.eval", fake_eval)
+  monkeypatch.setitem(sys.modules, "predictingthepast.eval.inference", fake_inference)
+
+  def fake_download(url, dest_path):
+    downloaded.append(os.path.basename(dest_path))
+    with open(dest_path, "wb") as f:
+      f.write(b"ckpt")
+
+  monkeypatch.setattr(run_inference, "_download_model_file", fake_download)
+  monkeypatch.setattr(
+      run_inference,
+      "_load_checkpoint",
+      lambda path, lang: ({"vocab_char_size": 32}, {}, object(), {}, lambda *a: None),
+  )
+
+  args = argparse.Namespace(
+      language="latin",
+      models_dir=str(tmp_path),
+      contextualize=False,
+  )
+  _, _, _, _, _, dataset, retrieval = _load_resources(args)
+  assert downloaded == [run_inference._LATIN_FILES["checkpoint"]]
+  assert loaded_dataset == []
+  assert loaded_retrieval == []
+  assert dataset is None
+  assert retrieval is None
+
+
+def test_live_mode_contextualize_none_and_windowed_embedding(
+    tmp_path, monkeypatch, synthetic_long_latin_text
+):
+  out_json = tmp_path / "live_out.json"
+  emb_inputs = []
+
+  monkeypatch.setattr(
+      run_inference,
+      "_load_resources",
+      lambda args: ({"vocab_char_size": 32}, {}, object(), {}, object(), None, None),
+  )
+  monkeypatch.setattr(
+      run_inference,
+      "_process_windows",
+      lambda **kw: (
+          [{"locations": [{"location_id": 0, "score": 1.0}], "year_scores": [1.0]}]
+          * len(kw["windows"]),
+          [None] * len(kw["windows"]),
+          [None] * len(kw["windows"]),
+      ),
+  )
+
+  def fake_gen_emb(*, text, forward, params, alphabet):
+    emb_inputs.append(text)
+    return [0.1, 0.2]
+
+  monkeypatch.setattr(run_inference, "generate_embedding", fake_gen_emb)
+  monkeypatch.setattr(
+      sys,
+      "argv",
+      [
+          "run_inference.py",
+          "--language=latin",
+          f"--input={synthetic_long_latin_text}",
+          "--attribute",
+          "--embedding",
+          f"--output_json={out_json}",
+      ],
+  )
+  run_inference.main()
+
+  data = json.loads(out_json.read_text(encoding="utf-8"))
+  assert data["contextualize"] is None
+  assert len(emb_inputs) == 1
+  assert len(emb_inputs[0]) <= run_inference._MAX_LEN
+
+
+def test_inference_cli_fail_closed_flags(project_root):
+  script = os.path.join(project_root, "scripts", "run_inference.py")
+  base = [
+      sys.executable,
+      script,
+      "--language=latin",
+      "--attribute",
+      "--mock",
+  ]
+  bad_cases = [
+      ["--input="],
+      ["--input=primurudem basilia donat in templum martis", "--output_json="],
+      [
+          "--input=primurudem basilia donat in templum martis",
+          "--window_overlap=1.0",
+      ],
+      [
+          "--input=primurudem basilia donat in templum martis",
+          "--window_overlap=-0.2",
+      ],
+      [
+          "--input=primurudem basilia donat in templum martis",
+          "--restore_beam_width=0",
+      ],
+      [
+          "--input=primurudem basilia donat in templum martis",
+          "--contextualize_top_k=-1",
+      ],
+  ]
+  for extra in bad_cases:
+    res = subprocess.run(base + extra, capture_output=True, text=True)
+    assert res.returncode == 1, f"Expected exit 1 for {extra}, got {res.returncode}"
+    assert "ERROR:" in res.stderr

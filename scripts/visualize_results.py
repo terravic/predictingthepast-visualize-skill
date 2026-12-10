@@ -59,6 +59,7 @@ import os
 import re
 import sys
 from typing import Any
+import urllib.parse
 
 # Path to references directory relative to this script
 _REFERENCES_DIR = os.path.join(
@@ -232,11 +233,73 @@ def bce_ce(year: int | None) -> str:
   """Formats integer year into BCE / CE display string."""
   if year is None:
     return ''
-  if year < 0:
-    return f'{abs(year)} BCE'
-  if year > 0:
-    return f'{year} CE'
+  try:
+    year_int = int(year)
+  except (TypeError, ValueError):
+    return ''
+  if year_int < 0:
+    return f'{abs(year_int)} BCE'
+  if year_int > 0:
+    return f'{year_int} CE'
   return '1 CE'
+
+
+def _safe_json_for_script(obj: Any) -> str:
+  """Serializes JSON safe for inline <script> blocks (prevents </script> breakout)."""
+  return (
+      json.dumps(obj)
+      .replace('<', '\\u003c')
+      .replace('>', '\\u003e')
+      .replace('&', '\\u0026')
+      .replace('\u2028', '\\u2028')
+      .replace('\u2029', '\\u2029')
+  )
+
+
+def _escape_latex(text: str) -> str:
+  """Escapes special LaTeX characters so Leiden markers (#, _) compile safely."""
+  repl = {
+      '\\': r'\textbackslash{}',
+      '&': r'\&',
+      '%': r'\%',
+      '$': r'\$',
+      '#': r'\#',
+      '_': r'\_',
+      '{': r'\{',
+      '}': r'\}',
+      '~': r'\textasciitilde{}',
+      '^': r'\textasciicircum{}',
+  }
+  return ''.join(repl.get(c, c) for c in str(text))
+
+
+def _first_restoration_window(restore: Any) -> dict[str, Any]:
+  """Returns the first non-empty restoration window dict, skipping None slots."""
+  if isinstance(restore, list):
+    return next((w for w in restore if isinstance(w, dict) and w), {})
+  return restore if isinstance(restore, dict) else {}
+
+
+def _top_restored_indices(win: dict[str, Any]) -> list[int]:
+  """Returns restored character positions in top_prediction (handles # gaps)."""
+  preds = win.get('predictions') or []
+  if preds and isinstance(preds[0], dict) and 'restored' in preds[0]:
+    return preds[0]['restored']
+  return win.get('missing', [])
+
+
+def _is_safe_http_url(url: str) -> bool:
+  """Returns True only for http:// and https:// URLs."""
+  parsed = urllib.parse.urlparse(url.strip())
+  return parsed.scheme in ('http', 'https') and bool(parsed.netloc)
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+  """Coerces a value to int for safe numeric interpolation into JS."""
+  try:
+    return int(val)
+  except (TypeError, ValueError):
+    return default
 
 
 def saliency_spans(
@@ -338,10 +401,9 @@ def generate_epidoc_xml(data: dict[str, Any]) -> str:
   top_year = attr.get('top_year')
   top_year_str = bce_ce(top_year) if top_year is not None else 'Undated'
 
-  first_win = restore[0] if isinstance(restore, list) and restore else {}
+  first_win = _first_restoration_window(restore)
   top_pred = first_win.get('top_prediction', '')
-  inp_text = first_win.get('input_text', '')
-  missing = set(first_win.get('missing', []))
+  restored_idx = set(_top_restored_indices(first_win))
   top_score = (
       first_win.get('predictions', [{}])[0].get('score', 0.0)
       if first_win.get('predictions')
@@ -352,7 +414,7 @@ def generate_epidoc_xml(data: dict[str, Any]) -> str:
   epidoc_chars = []
   in_gap = False
   for i, ch in enumerate(top_pred):
-    if i in missing:
+    if i in restored_idx:
       if not in_gap:
         epidoc_chars.append('<supplied reason="lost">')
         in_gap = True
@@ -430,7 +492,7 @@ def generate_latex_apparatus(data: dict[str, Any]) -> str:
   top_year = attr.get('top_year')
   avg_year = attr.get('weighted_average_year')
 
-  first_win = restore[0] if isinstance(restore, list) and restore else {}
+  first_win = _first_restoration_window(restore)
   top_pred = first_win.get('top_prediction', '')
   inp_text = first_win.get('input_text', '')
   top_score = (
@@ -444,13 +506,13 @@ def generate_latex_apparatus(data: dict[str, Any]) -> str:
 
 \\begin{{quote}}
 \\centering
-\\textsc{{{top_pred.upper()}}}
+\\textsc{{{_escape_latex(top_pred.upper())}}}
 \\end{{quote}}
 
 \\begin{{description}}
-  \\item[Provenance:] {top_loc} (Attribution Confidence: {top_loc_score:.1f}\\%)
+  \\item[Provenance:] {_escape_latex(str(top_loc))} (Attribution Confidence: {top_loc_score:.1f}\\%)
   \\item[Chronology:] {bce_ce(top_year)} (Weighted Mean: {bce_ce(avg_year)})
-  \\item[Epigraphic Apparatus:] \\textbf{{Query:}} \\texttt{{{inp_text}}} $\\rightarrow$ \\textbf{{Hypothesis 1 (p={top_score:.2f}\\%):}} \\textit{{{top_pred}}}
+  \\item[Epigraphic Apparatus:] \\textbf{{Query:}} \\texttt{{{_escape_latex(inp_text)}}} $\\rightarrow$ \\textbf{{Hypothesis 1 (p={top_score:.2f}\\%):}} \\textit{{{_escape_latex(top_pred)}}}
 \\end{{description}}"""
   return latex
 
@@ -486,7 +548,12 @@ def render_map_section(
     google_maps_api_key: str = '',
 ) -> str:
   """Renders the 4D Multi-Tier Mediterranean map section with geodesic network arcs and epoch filter."""
-  if not attr and not ctx_list:
+  valid_ctx = (
+      [c for c in ctx_list if isinstance(c, dict) and c]
+      if isinstance(ctx_list, list)
+      else ([ctx_list] if isinstance(ctx_list, dict) and ctx_list else [])
+  )
+  if not attr and not valid_ctx:
     return ''
 
   coords_lookup = _load_location_coordinates()
@@ -514,33 +581,30 @@ def render_map_section(
         })
 
   # Parallel locations
-  if ctx_list:
-    for ctx in ctx_list:
-      if not ctx:
-        continue
-      loc_names = ctx.get('location_names', [])
-      ids = ctx.get('ids', [])
-      date_mins = ctx.get('date_min', [])
-      date_maxs = ctx.get('date_max', [])
-      for i, lname in enumerate(loc_names):
-        if lname:
-          coords = coords_lookup.get(lname) or coords_lookup.get(lname.lower())
-          rec_id = ids[i] if i < len(ids) else f'Par-{i+1}'
-          d_min = date_mins[i] if i < len(date_mins) else None
-          d_max = date_maxs[i] if i < len(date_maxs) else None
-          if coords:
-            markers.append({
-                'name': f'Parallel: {rec_id} ({lname})',
-                'lat': coords[0],
-                'lng': coords[1],
-                'score': None,
-                'rank': None,
-                'type': 'parallel',
-                'date_min': d_min,
-                'date_max': d_max,
-            })
+  for ctx in valid_ctx:
+    loc_names = ctx.get('location_names', [])
+    ids = ctx.get('ids', [])
+    date_mins = ctx.get('date_min', [])
+    date_maxs = ctx.get('date_max', [])
+    for i, lname in enumerate(loc_names):
+      if lname:
+        coords = coords_lookup.get(lname) or coords_lookup.get(lname.lower())
+        rec_id = ids[i] if i < len(ids) else f'Par-{i+1}'
+        d_min = date_mins[i] if i < len(date_mins) else None
+        d_max = date_maxs[i] if i < len(date_maxs) else None
+        if coords:
+          markers.append({
+              'name': f'Parallel: {rec_id} ({lname})',
+              'lat': coords[0],
+              'lng': coords[1],
+              'score': None,
+              'rank': None,
+              'type': 'parallel',
+              'date_min': d_min,
+              'date_max': d_max,
+          })
 
-  markers_json = json.dumps(markers)
+  markers_json = _safe_json_for_script(markers)
   has_gmaps = bool(google_maps_api_key.strip())
   engine_badge = (
       'Google Maps API (GCP Project Authenticated)'
@@ -617,7 +681,12 @@ def render_map_section(
 
   gmaps_script = ''
   if has_gmaps:
-    gmaps_script = f'<script src="https://maps.googleapis.com/maps/api/js?key={html.escape(google_maps_api_key.strip())}&callback=initGoogleMap" async defer></script>'
+    encoded_key = urllib.parse.quote(google_maps_api_key.strip(), safe='')
+    gmaps_script = (
+        f'<script src="https://maps.googleapis.com/maps/api/js?key={encoded_key}'
+        '&callback=initGoogleMap" async defer '
+        'onerror="window.showSvgMapFallback && window.showSvgMapFallback()"></script>'
+    )
 
   return f"""
   <section class="card-section">
@@ -636,13 +705,13 @@ def render_map_section(
         <span id="epochFilterDisplay">All Historical Eras (-800 BCE to 800 CE)</span>
       </div>
       <div class="epoch-chips">
-        <button class="epoch-chip active" onclick="setEpochFilter(-800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
-        <button class="epoch-chip" onclick="setEpochFilter(-800, -500, 'Archaic Period (-800 to -500 BCE)')">Archaic</button>
-        <button class="epoch-chip" onclick="setEpochFilter(-500, -323, 'Classical Period (-500 to -323 BCE)')">Classical</button>
-        <button class="epoch-chip" onclick="setEpochFilter(-323, -31, 'Hellenistic / Republic (-323 to -31 BCE)')">Hellenistic / Rep.</button>
-        <button class="epoch-chip" onclick="setEpochFilter(-31, 284, 'Principate / Empire (-31 BCE to 284 CE)')">Principate / Empire</button>
-        <button class="epoch-chip" onclick="setEpochFilter(284, 476, 'Late Roman / Dominate (284 to 476 CE)')">Late Roman</button>
-        <button class="epoch-chip" onclick="setEpochFilter(476, 800, 'Late Antiquity / Byzantine (476 to 800 CE)')">Late Antiquity</button>
+        <button class="epoch-chip active" onclick="setEpochFilter(this, -800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, -800, -500, 'Archaic Period (-800 to -500 BCE)')">Archaic</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, -500, -323, 'Classical Period (-500 to -323 BCE)')">Classical</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, -323, -31, 'Hellenistic / Republic (-323 to -31 BCE)')">Hellenistic / Rep.</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, -31, 284, 'Principate / Empire (-31 BCE to 284 CE)')">Principate / Empire</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, 284, 476, 'Late Roman / Dominate (284 to 476 CE)')">Late Roman</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, 476, 800, 'Late Antiquity / Byzantine (476 to 800 CE)')">Late Antiquity</button>
       </div>
     </div>
 
@@ -656,6 +725,8 @@ def render_map_section(
         var markersData = {markers_json};
         var hasGmapsKey = {str(has_gmaps).lower()};
         var gmapInstance = null;
+        var gmapOverlays = [];
+        var gmapInfoWindow = null;
         var leafletMapInstance = null;
         var leafletTileLayer = null;
         var leafletMarkerLayers = [];
@@ -663,6 +734,34 @@ def render_map_section(
 
         window.currentEpochMin = -800;
         window.currentEpochMax = 800;
+
+        function escapeHtml(str) {{
+          return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+        }}
+
+        function showSvgMapFallback() {{
+          var mapDiv = document.getElementById('map');
+          if (mapDiv) mapDiv.style.display = 'none';
+          var fallback = document.getElementById('svgMapFallback');
+          if (fallback) fallback.style.display = 'block';
+        }}
+        window.showSvgMapFallback = showSvgMapFallback;
+        window.gm_authFailure = showSvgMapFallback;
+
+        function getGmapsStyles(isDark) {{
+          if (!isDark) return [];
+          return [
+            {{ elementType: 'geometry', stylers: [{{ color: '#212121' }}] }},
+            {{ elementType: 'labels.text.stroke', stylers: [{{ color: '#212121' }}] }},
+            {{ elementType: 'labels.text.fill', stylers: [{{ color: '#9e9e9e' }}] }},
+            {{ featureType: 'water', elementType: 'geometry', stylers: [{{ color: '#0d1b2a' }}] }}
+          ];
+        }}
 
         function getTileUrl(isDark) {{
           return isDark 
@@ -682,6 +781,128 @@ def render_map_section(
           }}
           return points;
         }}
+
+        function renderGoogleMarkersAndArcs() {{
+          if (!gmapInstance || typeof google === 'undefined' || !google.maps) return;
+
+          gmapOverlays.forEach(function(o) {{ o.setMap(null); }});
+          gmapOverlays = [];
+
+          var rank1 = null;
+          markersData.forEach(function(m) {{
+            if (m.type === 'provenance' && m.rank === 1) rank1 = m;
+          }});
+
+          var bounds = new google.maps.LatLngBounds();
+          var hasPoints = false;
+
+          markersData.forEach(function(m) {{
+            if (m.type === 'parallel' && (m.date_min !== null || m.date_max !== null)) {{
+              var dMin = m.date_min !== null ? m.date_min : -800;
+              var dMax = m.date_max !== null ? m.date_max : 800;
+              if (dMax < window.currentEpochMin || dMin > window.currentEpochMax) {{
+                return;
+              }}
+            }}
+
+            var pos = {{ lat: m.lat, lng: m.lng }};
+            bounds.extend(pos);
+            hasPoints = true;
+
+            if (m.type === 'provenance') {{
+              var radius = Math.max(8, Math.min(26, (m.score || 10) * 0.55 + 8));
+              var marker = new google.maps.Marker({{
+                position: pos,
+                map: gmapInstance,
+                icon: {{
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: radius,
+                  fillColor: m.rank === 1 ? '#e53935' : '#fb8c00',
+                  fillOpacity: 0.85,
+                  strokeColor: '#ffffff',
+                  strokeWeight: 2
+                }}
+              }});
+              var popupHtml =
+                '<strong>Rank #' + escapeHtml(m.rank) + ': ' + escapeHtml(m.name) + '</strong><br>' +
+                'Probability: ' + escapeHtml(m.score) + '%<br>' +
+                'Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4);
+              marker.addListener('click', function() {{
+                gmapInfoWindow.setContent(popupHtml);
+                gmapInfoWindow.open(gmapInstance, marker);
+              }});
+              if (m.rank === 1) {{
+                gmapInfoWindow.setContent(popupHtml);
+                gmapInfoWindow.open(gmapInstance, marker);
+              }}
+              gmapOverlays.push(marker);
+            }} else {{
+              var pMarker = new google.maps.Marker({{
+                position: pos,
+                map: gmapInstance,
+                icon: {{
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: 6,
+                  fillColor: '#1e88e5',
+                  fillOpacity: 0.85,
+                  strokeColor: '#ffffff',
+                  strokeWeight: 1.5
+                }}
+              }});
+              var pHtml = '<strong>' + escapeHtml(m.name) + '</strong><br>Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4);
+              pMarker.addListener('click', function() {{
+                gmapInfoWindow.setContent(pHtml);
+                gmapInfoWindow.open(gmapInstance, pMarker);
+              }});
+              gmapOverlays.push(pMarker);
+
+              if (rank1) {{
+                var curve = createCurvePoints(rank1.lat, rank1.lng, m.lat, m.lng).map(function(pt) {{
+                  return {{ lat: pt[0], lng: pt[1] }};
+                }});
+                var arc = new google.maps.Polyline({{
+                  path: curve,
+                  geodesic: false,
+                  strokeColor: '#1e88e5',
+                  strokeOpacity: 0.65,
+                  strokeWeight: 2,
+                  map: gmapInstance
+                }});
+                gmapOverlays.push(arc);
+              }}
+            }}
+          }});
+
+          if (hasPoints && !gmapInstance._userPanned) {{
+            gmapInstance.fitBounds(bounds);
+          }}
+        }}
+
+        window.initGoogleMap = function() {{
+          var mapDiv = document.getElementById('map');
+          if (!mapDiv || typeof google === 'undefined' || !google.maps) {{
+            showSvgMapFallback();
+            return;
+          }}
+          try {{
+            var isDark = document.body.classList.contains('dark-theme');
+            gmapInstance = new google.maps.Map(mapDiv, {{
+              center: {{ lat: 38.5, lng: 18.0 }},
+              zoom: 5,
+              styles: getGmapsStyles(isDark)
+            }});
+            gmapInfoWindow = new google.maps.InfoWindow();
+            gmapInstance.addListener('dragstart', function() {{ gmapInstance._userPanned = true; }});
+            gmapInstance.addListener('zoom_changed', function() {{
+              if (gmapInstance._initializedBounds) gmapInstance._userPanned = true;
+            }});
+            renderGoogleMarkersAndArcs();
+            gmapInstance._initializedBounds = true;
+          }} catch (err) {{
+            console.warn('Google Maps initialization failed, falling back to SVG vector map:', err);
+            showSvgMapFallback();
+          }}
+        }};
 
         function renderLeafletMarkersAndArcs() {{
           if (!leafletMapInstance) return;
@@ -721,8 +942,8 @@ def render_map_section(
                 fillOpacity: 0.85
               }}).addTo(leafletMapInstance);
               circle.bindPopup(
-                '<strong>Rank #' + m.rank + ': ' + m.name + '</strong><br>' +
-                'Probability: ' + m.score + '%<br>' +
+                '<strong>Rank #' + escapeHtml(m.rank) + ': ' + escapeHtml(m.name) + '</strong><br>' +
+                'Probability: ' + escapeHtml(m.score) + '%<br>' +
                 'Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4)
               );
               if (m.rank === 1) circle.openPopup();
@@ -736,7 +957,7 @@ def render_map_section(
                 opacity: 1,
                 fillOpacity: 0.85
               }}).addTo(leafletMapInstance);
-              pMarker.bindPopup('<strong>' + m.name + '</strong><br>Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4));
+              pMarker.bindPopup('<strong>' + escapeHtml(m.name) + '</strong><br>Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4));
               leafletMarkerLayers.push(pMarker);
 
               if (rank1) {{
@@ -760,9 +981,7 @@ def render_map_section(
         function initLeafletMap() {{
           var mapDiv = document.getElementById('map');
           if (typeof L === 'undefined') {{
-            mapDiv.style.display = 'none';
-            var fallback = document.getElementById('svgMapFallback');
-            if (fallback) fallback.style.display = 'block';
+            showSvgMapFallback();
             return;
           }}
 
@@ -783,26 +1002,25 @@ def render_map_section(
             renderLeafletMarkersAndArcs();
           }} catch (err) {{
             console.warn('Leaflet initialization failed, falling back to SVG vector map:', err);
-            mapDiv.style.display = 'none';
-            var fallback = document.getElementById('svgMapFallback');
-            if (fallback) fallback.style.display = 'block';
+            showSvgMapFallback();
           }}
         }}
 
-        window.setEpochFilter = function(minYr, maxYr, label) {{
+        window.setEpochFilter = function(btn, minYr, maxYr, label) {{
           window.currentEpochMin = minYr;
           window.currentEpochMax = maxYr;
           var disp = document.getElementById('epochFilterDisplay');
           if (disp) disp.textContent = label;
 
-          document.querySelectorAll('.epoch-chip').forEach(function(btn) {{
-            btn.classList.remove('active');
+          document.querySelectorAll('.epoch-chip').forEach(function(b) {{
+            b.classList.remove('active');
           }});
-          if (event && event.currentTarget) {{
-            event.currentTarget.classList.add('active');
+          if (btn && btn.classList) {{
+            btn.classList.add('active');
           }}
 
           renderLeafletMarkersAndArcs();
+          renderGoogleMarkersAndArcs();
         }};
 
         window.updateMapTheme = function(isDark) {{
@@ -813,6 +1031,9 @@ def render_map_section(
               attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, USGS',
               maxZoom: 18
             }}).addTo(leafletMapInstance);
+          }}
+          if (gmapInstance) {{
+            gmapInstance.setOptions({{ styles: getGmapsStyles(isDark) }});
           }}
         }};
 
@@ -869,41 +1090,29 @@ def render_bivariate_saliency_matrix(attr: dict[str, Any] | None) -> str:
           f'<span style="opacity:0.85;padding:1px 0;">{safe}</span>'
       )
 
-  # Token-level Driver Analysis
-  tokens = re.findall(r'[a-zA-Zα-ωΑ-Ωϛ]+', input_text.lower())
-  token_scores: list[dict[str, Any]] = []
-  for tok in tokens:
+  # Token-level Driver Analysis (exact word-boundary spans, no substring bleed)
+  token_acc: dict[str, tuple[list[float], list[float]]] = {}
+  for match in re.finditer(r'[a-zA-Zα-ωΑ-Ωϛ]+', input_text.lower()):
+    tok = match.group(0)
     if len(tok) < 3:
       continue
-    pos = 0
-    t_date_scores = []
-    t_loc_scores = []
-    while True:
-      idx = input_text.lower().find(tok, pos)
-      if idx == -1:
-        break
-      for c_idx in range(idx, idx + len(tok)):
-        if c_idx < len(date_sal):
-          t_date_scores.append(date_sal[c_idx])
-        if c_idx < len(loc_sal):
-          t_loc_scores.append(loc_sal[c_idx])
-      pos = idx + len(tok)
+    d_list, l_list = token_acc.setdefault(tok, ([], []))
+    for c_idx in range(match.start(), match.end()):
+      if c_idx < len(date_sal):
+        d_list.append(date_sal[c_idx])
+      if c_idx < len(loc_sal):
+        l_list.append(loc_sal[c_idx])
 
-    avg_d = sum(t_date_scores) / len(t_date_scores) if t_date_scores else 0.0
-    avg_l = sum(t_loc_scores) / len(t_loc_scores) if t_loc_scores else 0.0
-    token_scores.append({
+  uniq_tokens = []
+  for tok, (d_list, l_list) in token_acc.items():
+    avg_d = sum(d_list) / len(d_list) if d_list else 0.0
+    avg_l = sum(l_list) / len(l_list) if l_list else 0.0
+    uniq_tokens.append({
         'token': tok,
         'date_score': avg_d,
         'loc_score': avg_l,
         'delta': avg_d - avg_l,
     })
-
-  seen_tok = set()
-  uniq_tokens = []
-  for ts in token_scores:
-    if ts['token'] not in seen_tok:
-      seen_tok.add(ts['token'])
-      uniq_tokens.append(ts)
 
   top_date_tokens = sorted(
       uniq_tokens, key=lambda x: x['date_score'], reverse=True
@@ -1013,9 +1222,9 @@ def render_attribution_section(attr: dict[str, Any] | None) -> str:
           'prob': round(prob, 3),
       })
 
-  chart_data_json = json.dumps(chart_data)
-  top_year_val = top_year if top_year is not None else 0
-  avg_year_val = avg_year if avg_year is not None else 0
+  chart_data_json = _safe_json_for_script(chart_data)
+  top_year_val = _safe_int(top_year, 0)
+  avg_year_val = _safe_int(avg_year, 0)
 
   return f"""
   <section class="card-section">
@@ -1311,7 +1520,11 @@ def render_restoration_window(
             if 'Formula' in ent['category'] or 'Magistracy' in ent['category']
             else 'badge-entity'
         )
-        name_badges += f'<span class="badge {badge_cls}" title="{ent["category"]}: {ent["label"]}">{html.escape(ent["label"])}</span> '
+        name_badges += (
+            f'<span class="badge {badge_cls}" '
+            f'title="{html.escape(ent["category"])}: {html.escape(ent["label"])}">'
+            f'{html.escape(ent["label"])}</span> '
+        )
 
     chars = ''
     for i, ch in enumerate(text):
@@ -1442,6 +1655,9 @@ def render_restoration_section(restore_data: Any) -> str:
   else:
     html_content += render_restoration_window(restore_data, proper_names)
 
+  if not html_content:
+    return ''
+
   return f"""
   <section class="card-section">
     <div class="section-header">
@@ -1521,24 +1737,31 @@ def render_contextualization_section(
       score_pct = score * 100
 
       link_html = ''
-      if i < len(partner_links) and partner_links[i]:
+      if (
+          i < len(partner_links)
+          and partner_links[i]
+          and _is_safe_http_url(str(partner_links[i]))
+      ):
         link_html = (
             '<div><strong>External Repository:</strong> '
-            f'<a href="{html.escape(partner_links[i])}" target="_blank" '
+            f'<a href="{html.escape(str(partner_links[i]))}" target="_blank" '
             'rel="noopener">View Inscription Record &rarr;</a></div>'
         )
 
       alt_html = ''
-      if i < len(ids_alt) and ids_alt[i]:
+      if i < len(ids_alt) and isinstance(ids_alt[i], dict) and ids_alt[i]:
         alt_items = []
         for key, val in ids_alt[i].items():
+          safe_key = html.escape(str(key))
+          safe_val = html.escape(str(val))
           if key == 'TMid':
+            quoted_val = urllib.parse.quote(str(val), safe='')
             alt_items.append(
-                f'TMid: <a href="https://www.trismegistos.org/text/{val}"'
-                f' target="_blank" rel="noopener">{val}</a>'
+                f'TMid: <a href="https://www.trismegistos.org/text/{quoted_val}"'
+                f' target="_blank" rel="noopener">{safe_val}</a>'
             )
           else:
-            alt_items.append(f'{key}: {val}')
+            alt_items.append(f'{safe_key}: {safe_val}')
         if alt_items:
           alt_html = (
               f"<div><strong>Concordance:</strong> {' | '.join(alt_items)}</div>"
@@ -1575,6 +1798,9 @@ def render_contextualization_section(
           </div>
         </div>"""
       card_index += 1
+
+  if not cards:
+    return ''
 
   return f"""
   <section class="card-section">
@@ -1614,7 +1840,7 @@ def render_embedding_projection_section(
       else 50.0
   )
 
-  genre_data_json = json.dumps(_GENRE_CLUSTERS)
+  genre_data_json = _safe_json_for_script(_GENRE_CLUSTERS)
 
   return f"""
   <section class="card-section">
@@ -1762,21 +1988,15 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
   embedding = data.get('embedding')
   num_windows = data.get('num_windows', 1)
 
+  first_restore = _first_restoration_window(restore)
   query_text = ''
-  top_restored_text = ''
-  missing_indices = []
   if attr and 'input_text' in attr:
     query_text = attr['input_text']
-  elif restore:
-    r_list = restore if isinstance(restore, list) else [restore]
-    if r_list and r_list[0]:
-      query_text = r_list[0].get('input_text', '')
+  elif first_restore:
+    query_text = first_restore.get('input_text', '')
 
-  if restore:
-    r_list = restore if isinstance(restore, list) else [restore]
-    if r_list and r_list[0]:
-      top_restored_text = r_list[0].get('top_prediction', '')
-      missing_indices = r_list[0].get('missing', [])
+  top_restored_text = first_restore.get('top_prediction', '') if first_restore else ''
+  missing_indices = _top_restored_indices(first_restore) if first_restore else []
 
   window_note = ''
   if num_windows > 1:
@@ -2119,9 +2339,6 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
 
   /* Map & Leaflet Theming */
   .map-container {{ border: 1px solid var(--card-border); }}
-  body.dark-theme .leaflet-tile {{
-    filter: brightness(0.65) invert(1) contrast(3) hue-rotate(200deg) saturate(0.35) brightness(0.75);
-  }}
   body.dark-theme .leaflet-container {{
     background: #1e1e1e;
   }}
@@ -2288,10 +2505,10 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
       <button class="modal-close" onclick="closeExportModal()">&times;</button>
     </div>
     <div class="modal-tabs">
-      <button class="modal-tab-btn active" onclick="switchExportTab('epidoc')">TEI-EpiDoc XML</button>
-      <button class="modal-tab-btn" onclick="switchExportTab('latex')">LaTeX Apparatus</button>
-      <button class="modal-tab-btn" onclick="switchExportTab('bibtex')">BibTeX Citations</button>
-      <button class="modal-tab-btn" onclick="switchExportTab('json')">Inference JSON</button>
+      <button class="modal-tab-btn active" onclick="switchExportTab(this, 'epidoc')">TEI-EpiDoc XML</button>
+      <button class="modal-tab-btn" onclick="switchExportTab(this, 'latex')">LaTeX Apparatus</button>
+      <button class="modal-tab-btn" onclick="switchExportTab(this, 'bibtex')">BibTeX Citations</button>
+      <button class="modal-tab-btn" onclick="switchExportTab(this, 'json')">Inference JSON</button>
     </div>
     <div class="modal-body">
       <div id="tabContent-epidoc" class="tab-pane">
@@ -2322,7 +2539,7 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
 </div>
 
 <script>
-  var INFERENCE_DATA = {json.dumps(data)};
+  var INFERENCE_DATA = {_safe_json_for_script(data)};
   var currentExportTab = 'epidoc';
 
   function toggleTheme() {{
@@ -2357,15 +2574,39 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
     document.getElementById('exportModal').classList.remove('active');
   }}
 
-  function switchExportTab(tabId) {{
+  function switchExportTab(btn, tabId) {{
     currentExportTab = tabId;
     document.querySelectorAll('.modal-tab-btn').forEach(function(b) {{ b.classList.remove('active'); }});
     document.querySelectorAll('.tab-pane').forEach(function(p) {{ p.style.display = 'none'; }});
-    if (event && event.currentTarget) {{
-      event.currentTarget.classList.add('active');
+    if (btn && btn.classList) {{
+      btn.classList.add('active');
     }}
     var target = document.getElementById('tabContent-' + tabId);
     if (target) target.style.display = 'block';
+  }}
+
+  function fallbackCopy(text, msg) {{
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    alert(msg);
+  }}
+
+  function copyTextToClipboard(text, msg) {{
+    if (navigator.clipboard && navigator.clipboard.writeText) {{
+      navigator.clipboard.writeText(text).then(function() {{
+        alert(msg);
+      }}).catch(function() {{
+        fallbackCopy(text, msg);
+      }});
+    }} else {{
+      fallbackCopy(text, msg);
+    }}
   }}
 
   function copyCurrentTabContent() {{
@@ -2376,34 +2617,12 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
 
     var codeEl = document.getElementById(targetId);
     if (!codeEl) return;
-    var text = codeEl.textContent;
-
-    navigator.clipboard.writeText(text).then(function() {{
-      alert('Copied to clipboard.');
-    }}).catch(function() {{
-      var ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      alert('Copied to clipboard.');
-    }});
+    copyTextToClipboard(codeEl.textContent, 'Copied to clipboard.');
   }}
 
   function copyJsonData() {{
     var jsonText = JSON.stringify(INFERENCE_DATA, null, 2);
-    navigator.clipboard.writeText(jsonText).then(function() {{
-      alert('Inference JSON copied to clipboard.');
-    }}).catch(function() {{
-      var ta = document.createElement('textarea');
-      ta.value = jsonText;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      alert('Inference JSON copied to clipboard.');
-    }});
+    copyTextToClipboard(jsonText, 'Inference JSON copied to clipboard.');
   }}
 </script>
 </body>
@@ -2412,17 +2631,22 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
 
 def main() -> None:
   """Entry point: parses CLI arguments and renders dashboard."""
+  if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+  if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
   parser = argparse.ArgumentParser(
       description='Visualize Predicting The Past inference results as HTML.'
   )
   parser.add_argument(
       '--input',
-      default='',
+      default=None,
       help='Path to JSON results file. Reads stdin if omitted.',
   )
   parser.add_argument(
       '--output',
-      default='',
+      default=None,
       help='Path to write HTML dashboard. Prints to stdout if omitted.',
   )
   parser.add_argument(
@@ -2432,15 +2656,30 @@ def main() -> None:
   )
   args = parser.parse_args()
 
-  if args.input:
-    with open(args.input, 'r', encoding='utf-8') as f:
+  if args.input is not None:
+    if not args.input.strip():
+      print('ERROR: --input path cannot be empty.', file=sys.stderr)
+      sys.exit(1)
+    with open(args.input, 'r', encoding='utf-8-sig') as f:
       data = json.load(f)
   else:
-    data = json.load(sys.stdin)
+    raw_stdin = sys.stdin.buffer.read().decode('utf-8-sig')
+    data = json.loads(raw_stdin)
+
+  if not isinstance(data, dict):
+    print(
+        f'ERROR: Expected JSON object at root, got {type(data).__name__}.',
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+  if args.output is not None and not args.output.strip():
+    print('ERROR: --output path cannot be empty.', file=sys.stderr)
+    sys.exit(1)
 
   dashboard = build_html(data, google_maps_api_key=args.google_maps_api_key)
 
-  if args.output:
+  if args.output is not None:
     with open(args.output, 'w', encoding='utf-8') as f:
       f.write(dashboard)
     print(f'Dashboard written to {args.output}', file=sys.stderr)

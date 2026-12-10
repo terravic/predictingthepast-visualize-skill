@@ -132,9 +132,9 @@ def preprocess_latin(text: str) -> str:
 
   Processing pipeline:
     1. Lowercase the entire text.
-    2. Convert Arabic digits and Roman numerals to '0'.
-    3. Strip punctuation (!, comma, semicolon, middle dot).
-    4. Remove editorial brackets ([...], (...), <...>) keeping their contents.
+    2. Strip punctuation (!, comma, semicolon, middle dot).
+    3. Remove editorial brackets ([...], (...), <...>) keeping their contents.
+    4. Convert Arabic digits and Roman numerals to '0'.
     5. Filter to valid Latin alphabet + special characters.
     6. Collapse whitespace.
 
@@ -148,13 +148,13 @@ def preprocess_latin(text: str) -> str:
 
   text = text.lower()
 
-  text = numerals_to_zero(text)
-
   text = re.sub(r'[!,;\xb7]', '', text)
 
   text = re.sub(r'\[([^\]]*)\]', r'\1', text)
   text = re.sub(r'\(([^\)]*)\)', r'\1', text)
   text = re.sub(r'<([^>]*)>', r'\1', text)
+
+  text = numerals_to_zero(text)
 
   valid = set(LATIN_ALPHABET + SPECIAL_CHARS)
   text = ''.join(c if c in valid else ' ' for c in text)
@@ -174,11 +174,10 @@ def preprocess_greek(text: str) -> str:
     5. Normalize double brackets (〚/〛 -> [/]).
     6. Strip angle-bracket editorial additions (<...>) keeping contents.
     7. Remove curly-bracket editorial comments ({...}).
-    8. Remove parenthetical annotations ((...)).
+    8. Strip parenthetical brackets ((...)) keeping their contents.
     9. Normalize em-dashes and en-dashes to hyphens.
-   10. Preserve multi-dash sequences (editorial lacunae).
-   11. Filter to valid Greek alphabet + special characters.
-   12. Collapse whitespace.
+   10. Filter to valid Greek alphabet + special characters.
+   11. Collapse whitespace.
 
   Args:
       text: Raw Greek inscription text.
@@ -209,9 +208,6 @@ def preprocess_greek(text: str) -> str:
 
   text = text.replace('\u2013', '-')
   text = text.replace('\u2014', '-')
-  text = text.replace('—', '-')
-
-  text = re.sub(r'---+', lambda m: '-' * len(m.group(0)), text)
 
   valid = set(GREEK_ALPHABET + SPECIAL_CHARS)
   text = ''.join(c if c in valid else ' ' for c in text)
@@ -222,6 +218,11 @@ def preprocess_greek(text: str) -> str:
 
 def main() -> None:
   """Entry point: parse arguments, preprocess text, and validate output."""
+  if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+  if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
   parser = argparse.ArgumentParser(
       description='Preprocess text for Predicting The Past inference.'
   )
@@ -232,17 +233,31 @@ def main() -> None:
       help='Language of the input text.',
   )
   input_group = parser.add_mutually_exclusive_group(required=True)
-  input_group.add_argument('--input', help='Input text string.')
-  input_group.add_argument('--input_file', help='Path to input text file.')
-  parser.add_argument('--output_file', help='Path to save cleaned text.')
+  input_group.add_argument('--input', default=None, help='Input text string.')
+  input_group.add_argument(
+      '--input_file', default=None, help='Path to input text file.'
+  )
+  parser.add_argument(
+      '--output_file', default=None, help='Path to save cleaned text.'
+  )
 
   args = parser.parse_args()
 
-  if args.input:
+  if args.input is not None:
+    if not args.input.strip():
+      print('ERROR: --input cannot be empty.', file=sys.stderr)
+      sys.exit(1)
     text = args.input
   else:
-    with open(args.input_file, 'r', encoding='utf-8') as f:
+    if not args.input_file or not args.input_file.strip():
+      print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
+      sys.exit(1)
+    with open(args.input_file, 'r', encoding='utf-8-sig') as f:
       text = f.read()
+
+  if args.output_file is not None and not args.output_file.strip():
+    print('ERROR: --output_file path cannot be empty.', file=sys.stderr)
+    sys.exit(1)
 
   if args.language == 'latin':
     cleaned = preprocess_latin(text)
@@ -258,10 +273,12 @@ def main() -> None:
     )
 
   marker_errors = validate_restoration_markers(cleaned)
-  for err in marker_errors:
-    print(f'WARNING: {err}', file=sys.stderr)
+  if marker_errors:
+    for err in marker_errors:
+      print(f'ERROR: {err}', file=sys.stderr)
+    sys.exit(1)
 
-  if args.output_file:
+  if args.output_file is not None:
     with open(args.output_file, 'w', encoding='utf-8') as f:
       f.write(cleaned)
     print(f'Cleaned text written to {args.output_file}')

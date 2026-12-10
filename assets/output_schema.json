@@ -42,7 +42,7 @@
     "restoration": {
       "type": ["array", "null"],
       "items": {
-        "type": "object",
+        "type": ["object", "null"],
         "properties": {
           "input_text": { "type": "string" },
           "top_prediction": { "type": "string" },
@@ -86,7 +86,7 @@
     "contextualize": {
       "type": ["array", "null"],
       "items": {
-        "type": "object",
+        "type": ["object", "null"],
         "properties": {
           "ids": {
             "type": "array",

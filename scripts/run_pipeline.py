@@ -43,7 +43,7 @@ _PROJECT_ROOT = os.path.dirname(_SCRIPTS_DIR)
 
 def check_and_enforce_legal_guard() -> None:
   """Checks for license acceptance file and creates it upon user notification."""
-  licenses_dir = os.path.join(_PROJECT_ROOT, '.licenses')
+  licenses_dir = os.path.join(os.getcwd(), '.licenses')
   license_file = os.path.join(
       licenses_dir, 'predictingthepast-visualize_LICENSE.txt'
   )
@@ -81,14 +81,16 @@ Terms and Disclaimers:
         f.write(f'License and Terms Accepted: {utc_now}\n\n')
         f.write(notice)
       print(f'License acceptance recorded in {license_file}\n', file=sys.stderr)
-    except Exception as e:
+    except OSError as e:
       print(f'Warning: Could not create license record: {e}', file=sys.stderr)
 
 
-def run_command(cmd: list[str], description: str) -> None:
+def run_command(
+    cmd: list[str], description: str, env: dict[str, str] | None = None
+) -> None:
   """Runs a subprocess command and handles exit status."""
   print(f'[*] {description}...', file=sys.stderr)
-  result = subprocess.run(cmd, capture_output=False, text=True)
+  result = subprocess.run(cmd, capture_output=False, text=True, env=env)
   if result.returncode != 0:
     print(
         f'ERROR: {description} failed with exit code {result.returncode}',
@@ -98,13 +100,20 @@ def run_command(cmd: list[str], description: str) -> None:
 
 
 def main() -> None:
+  if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+  if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
   parser = argparse.ArgumentParser(
       description='End-to-end pipeline for Predicting The Past visualization.'
   )
   input_group = parser.add_mutually_exclusive_group(required=True)
-  input_group.add_argument('-i', '--input', help='Input text string.')
   input_group.add_argument(
-      '--input_file', help='Path to input inscription text file.'
+      '-i', '--input', default=None, help='Input text string.'
+  )
+  input_group.add_argument(
+      '--input_file', default=None, help='Path to input inscription text file.'
   )
 
   parser.add_argument(
@@ -190,6 +199,21 @@ def main() -> None:
 
   args = parser.parse_args()
 
+  if not args.output_dir or not args.output_dir.strip():
+    print(
+        'ERROR: --output_dir must be a non-empty directory path.',
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+  if args.input is not None:
+    if not args.input.strip():
+      print('ERROR: --input cannot be empty.', file=sys.stderr)
+      sys.exit(1)
+  elif not args.input_file or not args.input_file.strip():
+    print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
+    sys.exit(1)
+
   # Enforce legal guard
   check_and_enforce_legal_guard()
 
@@ -207,7 +231,7 @@ def main() -> None:
       f'--language={args.language}',
       f'--output_file={preprocessed_file}',
   ]
-  if args.input:
+  if args.input is not None:
     cmd_preprocess.append(f'--input={args.input}')
   else:
     cmd_preprocess.append(f'--input_file={args.input_file}')
@@ -266,11 +290,16 @@ def main() -> None:
       f'--input={results_file}',
       f'--output={dashboard_file}',
   ]
+  viz_env = os.environ.copy()
   if args.google_maps_api_key:
-    cmd_visualize.append(f'--google_maps_api_key={args.google_maps_api_key}')
+    viz_env['GOOGLE_MAPS_API_KEY'] = args.google_maps_api_key
+  else:
+    viz_env.pop('GOOGLE_MAPS_API_KEY', None)
 
   run_command(
-      cmd_visualize, 'Stage 3: Interactive HTML Dashboard Generation'
+      cmd_visualize,
+      'Stage 3: Interactive HTML Dashboard Generation',
+      env=viz_env,
   )
 
   # Copy to artifact directory if specified
@@ -278,10 +307,19 @@ def main() -> None:
     try:
       os.makedirs(args.artifact_dir, exist_ok=True)
       dest_artifact = os.path.join(args.artifact_dir, 'dashboard.html')
-      shutil.copyfile(dashboard_file, dest_artifact)
+      if not (
+          os.path.exists(dest_artifact)
+          and os.path.samefile(dashboard_file, dest_artifact)
+      ):
+        shutil.copyfile(dashboard_file, dest_artifact)
       print(f'Artifact mirrored to: {dest_artifact}', file=sys.stderr)
-    except Exception as e:
-      print(f'Warning copying to artifact directory: {e}', file=sys.stderr)
+    except OSError as e:
+      print(
+          f'ERROR: Failed mirroring dashboard to --artifact_dir '
+          f'{args.artifact_dir}: {e}',
+          file=sys.stderr,
+      )
+      sys.exit(1)
 
   print('\n========================================================', file=sys.stderr)
   print('Pipeline Execution Completed Successfully!', file=sys.stderr)
