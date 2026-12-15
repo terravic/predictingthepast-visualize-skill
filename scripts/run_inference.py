@@ -34,16 +34,19 @@ windows and attribution scores are averaged across all windows.
 # ///
 
 import argparse
+import contextlib
 import functools
 import hashlib
 import http.client
+import itertools
 import json
 import math
 import os
 import pickle
 import random
+import shutil
 import sys
-from typing import Any
+from typing import Any, NamedTuple
 import urllib.error
 import urllib.request
 
@@ -100,11 +103,23 @@ def _load_region_names(language: str) -> list[str]:
   """
   filename = _LATIN_REGION_FILE if language == 'latin' else _GREEK_REGION_FILE
   path = os.path.join(_REFERENCES_DIR, filename)
-  if not os.path.isfile(path):
+  try:
+    with open(path, 'r', encoding='utf-8') as f:
+      return [line.strip() for line in f if line.strip()]
+  except (FileNotFoundError, IsADirectoryError):
     print(f'WARNING: Region file not found: {path}', file=sys.stderr)
     return []
-  with open(path, 'r', encoding='utf-8') as f:
-    return [line.strip() for line in f if line.strip()]
+
+
+def _to_dict(obj: Any) -> dict[str, Any] | None:
+  """Normalizes upstream predictingthepast Pydantic/dict results to a plain dict."""
+  if not obj:
+    return None
+  if hasattr(obj, 'dict'):
+    return obj.dict()
+  if hasattr(obj, 'json'):
+    return json.loads(obj.json())
+  return dict(obj)
 
 
 def _year_bin_to_year(bin_idx: int) -> int:
@@ -162,15 +177,9 @@ def _enrich_attribution(
   Returns:
     Enriched attribution dictionary, or None if input is None.
   """
-  if not attr:
+  attr_dict = _to_dict(attr)
+  if not attr_dict:
     return None
-
-  if hasattr(attr, 'dict'):
-    attr_dict = attr.dict()
-  elif hasattr(attr, 'json'):
-    attr_dict = json.loads(attr.json())
-  else:
-    attr_dict = dict(attr)
 
   if 'year_scores' in attr_dict:
     scores = attr_dict['year_scores']
@@ -209,15 +218,9 @@ def _enrich_contextualization(
   Returns:
     Enriched contextualization dictionary, or None if input is None.
   """
-  if not ctx:
+  ctx_dict = _to_dict(ctx)
+  if not ctx_dict:
     return None
-
-  if hasattr(ctx, 'dict'):
-    ctx_dict = ctx.dict()
-  elif hasattr(ctx, 'json'):
-    ctx_dict = json.loads(ctx.json())
-  else:
-    ctx_dict = dict(ctx)
 
   if region_names and 'location_ids' in ctx_dict:
     ctx_dict['location_names'] = [
@@ -257,15 +260,13 @@ def split_into_windows(
     return [text]
 
   step = max(1, int(max_len * (1 - overlap)))
-  windows = []
+  windows: list[str] = []
   for start in range(0, len(text), step):
     window = text[start : start + max_len]
     if len(window) < _MIN_LEN:
-      if windows:
-        new_start = max(0, len(text) - max_len)
-        tail = text[new_start:]
-        if tail != windows[-1]:
-          windows.append(tail)
+      tail = text[max(0, len(text) - max_len) :]
+      if windows and tail != windows[-1]:
+        windows.append(tail)
       break
     windows.append(window)
     if start + max_len >= len(text):
@@ -287,41 +288,39 @@ def average_attributions(
   Returns:
     A dictionary with averaged scores, or None if input list is empty.
   """
-  if not attr_list or not any(attr_list):
-    return None
-
   valid = [a for a in attr_list if a is not None]
+  if not valid:
+    return None
   if len(valid) == 1:
     return valid[0]
 
-  averaged = json.loads(json.dumps(valid[0]))
+  n = len(valid)
+  averaged = dict(valid[0])
 
   if 'year_scores' in averaged:
-    n = len(valid)
     scores = list(averaged['year_scores'])
     for attr in valid[1:]:
-      if 'year_scores' in attr:
-        for i, score in enumerate(attr['year_scores']):
-          if i < len(scores):
-            scores[i] = scores[i] + score
+      for i, score in enumerate(attr.get('year_scores', ())[: len(scores)]):
+        scores[i] += score
     averaged['year_scores'] = [s / n for s in scores]
 
   if 'locations' in averaged:
     loc_map: dict[int, dict[str, Any]] = {}
     for attr in valid:
-      for loc in attr.get('locations', []):
+      for loc in attr.get('locations', ()):
         lid = loc.get('location_id')
-        if lid not in loc_map:
-          loc_map[lid] = {
-              'location_id': lid,
-              'location_name': loc.get('location_name'),
-              'score': 0.0,
-          }
-        loc_map[lid]['score'] += loc.get('score', 0.0) / len(valid)
-    sorted_locs = sorted(
+        entry = loc_map.setdefault(
+            lid,
+            {
+                'location_id': lid,
+                'location_name': loc.get('location_name'),
+                'score': 0.0,
+            },
+        )
+        entry['score'] += loc.get('score', 0.0) / n
+    averaged['locations'] = sorted(
         loc_map.values(), key=lambda x: x['score'], reverse=True
     )
-    averaged['locations'] = sorted_locs
 
   return averaged
 
@@ -334,13 +333,11 @@ def _download_model_file(url: str, dest_path: str) -> None:
   os.makedirs(parent, exist_ok=True)
   tmp_path = f'{dest_path}.part.{os.getpid()}'
   try:
-    with urllib.request.urlopen(url, timeout=60) as resp:
-      with open(tmp_path, 'wb') as f:
-        while True:
-          chunk = resp.read(65536)
-          if not chunk:
-            break
-          f.write(chunk)
+    with (
+        urllib.request.urlopen(url, timeout=60) as resp,
+        open(tmp_path, 'wb') as f,
+    ):
+      shutil.copyfileobj(resp, f, length=65536)
     os.replace(tmp_path, dest_path)
     print(f'[*] Successfully downloaded to {dest_path}', file=sys.stderr)
   except (
@@ -349,14 +346,14 @@ def _download_model_file(url: str, dest_path: str) -> None:
       TimeoutError,
       OSError,
   ) as e:
-    if os.path.exists(tmp_path):
+    with contextlib.suppress(FileNotFoundError):
       os.remove(tmp_path)
     print(
         f'ERROR: Failed downloading model file {url}: {e}', file=sys.stderr
     )
     sys.exit(1)
   except BaseException:
-    if os.path.exists(tmp_path):
+    with contextlib.suppress(FileNotFoundError):
       os.remove(tmp_path)
     raise
 
@@ -402,114 +399,328 @@ def _load_resources(
 # ==============================================================================
 
 
+class _MockParallelRecord(NamedTuple):
+  record_id: str
+  tmid: str
+  geoid: str
+  text: str
+  fallback_location_id: int
+  location_name: str
+  date_min: int
+  date_max: int
+  partner_link: str
+
+
+_MOCK_RESTORATION_CANDIDATES: dict[str, tuple[str, ...]] = {
+    'latin': (
+        'templum martis',
+        'basilia donat',
+        'antoninus pius',
+        'consul romanus',
+        'imperator caesar',
+        'feliciter vixit',
+        'monumentum posuit',
+        'deae dianae',
+        'senatus populusque',
+        'augusto sacrum',
+    ),
+    'greek': (
+        'θεοις πασι',
+        'βασιλευς μεγας',
+        'ψηφισμα βουλης',
+        'ιερον απολλωνος',
+        'στεφανηφορος',
+        'δημος αθηναιων',
+        'στρατηγος αυτοκρατωρ',
+        'αρχοντος ενιαυτου',
+        'αγαθη τυχη',
+        'μνημης χαριν',
+    ),
+}
+
+_MOCK_CONTEXTUALIZATION_SAMPLES: dict[str, tuple[_MockParallelRecord, ...]] = {
+    'latin': (
+        _MockParallelRecord(
+            'HD000012',
+            '199228',
+            '21473',
+            'Primurudem Basilia donat in templum Martis votum solvit libens merito',
+            17,
+            'Britannia',
+            301,
+            400,
+            'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD000012',
+        ),
+        _MockParallelRecord(
+            'HD055268',
+            '212458',
+            '14230',
+            'Dibus Manibus Basilia coniugi carissimae et sibi vivus fecit',
+            17,
+            'Britannia',
+            151,
+            270,
+            'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD055268',
+        ),
+        _MockParallelRecord(
+            'EDCS-04500120',
+            '348192',
+            '3190',
+            'In honorem domus divinae templum Martis et Victoriae restituit',
+            53,
+            'Roma',
+            212,
+            245,
+            'http://www.manfredclauss.de/edcs/EDCS-04500120',
+        ),
+        _MockParallelRecord(
+            'EDR102948',
+            '489102',
+            '3190',
+            'Marti Augusto sacrum Titus Flavius basilicam ampliari curavit',
+            53,
+            'Roma',
+            180,
+            230,
+            'http://www.edr-edr.it/edr_programmi/res_complex_comune.php?do=book&id_nr=EDR102948',
+        ),
+        _MockParallelRecord(
+            'HD018492',
+            '158923',
+            '1002',
+            'Voto suscepto basiliam et signum Martis ponendum curavit',
+            30,
+            'Germania inferior',
+            170,
+            235,
+            'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD018492',
+        ),
+        _MockParallelRecord(
+            'HD029481',
+            '284719',
+            '5421',
+            'Deo Marti victori aram posuit pro salute sua et suorum',
+            49,
+            'Pannonia superior',
+            195,
+            260,
+            'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD029481',
+        ),
+        _MockParallelRecord(
+            'EDCS-11200340',
+            '193847',
+            '8721',
+            'Basilia pia vixit annis triginta mensibus quinque diebus decem',
+            3,
+            'Africa Proconsularis',
+            250,
+            320,
+            'http://www.manfredclauss.de/edcs/EDCS-11200340',
+        ),
+        _MockParallelRecord(
+            'HD049281',
+            '502918',
+            '4210',
+            'Iovi Optimo Maximo et Marti conservatori votum libens reddidit',
+            45,
+            'Narbonensis',
+            160,
+            210,
+            'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD049281',
+        ),
+        _MockParallelRecord(
+            'EDR074819',
+            '391820',
+            '3190',
+            'Victoriae Augustae et Marti Pacifero sacrum posuit',
+            53,
+            'Roma',
+            190,
+            250,
+            'http://www.edr-edr.it/edr_programmi/res_complex_comune.php?do=book&id_nr=EDR074819',
+        ),
+        _MockParallelRecord(
+            'HD031829',
+            '410291',
+            '7491',
+            'Dis Deabusque omnibus aram aramque templi Martis dedicavit',
+            13,
+            'Baetica',
+            140,
+            200,
+            'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD031829',
+        ),
+    ),
+    'greek': (
+        _MockParallelRecord(
+            'PHI318291',
+            '201948',
+            '1102',
+            'εδοξεν τηι βουληι και τωι δημωι επαινεσαι τον στρατηγον',
+            9,
+            'Attica',
+            -350,
+            -300,
+            'https://inscriptions.packhum.org/text/318291',
+        ),
+        _MockParallelRecord(
+            'PHI194820',
+            '392019',
+            '4401',
+            'επι αρχοντος εν αθηναις μηνυτος πανημου αγαθηι τυχηι',
+            9,
+            'Attica',
+            -320,
+            -270,
+            'https://inscriptions.packhum.org/text/194820',
+        ),
+        _MockParallelRecord(
+            'PHI281940',
+            '491029',
+            '3302',
+            'βασιλευς πτολεμαιος θεος ευεργετης τον ναον ανεθηκεν',
+            30,
+            'Egypt and Nubia',
+            -240,
+            -200,
+            'https://inscriptions.packhum.org/text/281940',
+        ),
+        _MockParallelRecord(
+            'PHI102948',
+            '182940',
+            '5501',
+            'στεφανηφορου πασι θεοις ναον και αλσος καθιερωσαν',
+            42,
+            'Ionia',
+            -210,
+            -150,
+            'https://inscriptions.packhum.org/text/102948',
+        ),
+        _MockParallelRecord(
+            'PHI492810',
+            '581920',
+            '6602',
+            'ιερον απολλωνος πυθιου ψηφισμα δελφων εδοξεν',
+            27,
+            'Delphi',
+            -380,
+            -320,
+            'https://inscriptions.packhum.org/text/492810',
+        ),
+        _MockParallelRecord(
+            'PHI391820',
+            '291029',
+            '2201',
+            'θεοις μεγαλοις σαμοθραξι ευχαριστηριον ανεθηκεν',
+            79,
+            'Thrace',
+            -200,
+            -100,
+            'https://inscriptions.packhum.org/text/391820',
+        ),
+        _MockParallelRecord(
+            'PHI501928',
+            '601928',
+            '7701',
+            'δημος ο εφεσιων ετιμησεν χρυσωι στεφανωι τον πρεσβευτην',
+            42,
+            'Ionia',
+            -180,
+            -120,
+            'https://inscriptions.packhum.org/text/501928',
+        ),
+        _MockParallelRecord(
+            'PHI410291',
+            '381920',
+            '8802',
+            'μνημης χαριν ανεστησεν τον βωμον ευσεβειας ενεκεν',
+            49,
+            'Macedonia',
+            -150,
+            -50,
+            'https://inscriptions.packhum.org/text/410291',
+        ),
+    ),
+}
+
+
+def _seeded_rng(text: str) -> random.Random:
+  """Returns a deterministic RNG seeded from the text's MD5 prefix."""
+  seed = int(hashlib.md5(text.encode('utf-8')).hexdigest()[:8], 16)
+  return random.Random(seed)
+
+
 def _generate_mock_attribution(
     text: str, language: str, region_names: list[str]
 ) -> dict[str, Any]:
   """Generates high-fidelity synthetic attribution data."""
-  seed = int(hashlib.md5(text.encode('utf-8')).hexdigest()[:8], 16)
-  rng = random.Random(seed)
+  rng = _seeded_rng(text)
 
   num_regions = len(region_names) if region_names else 50
-  # Pick top 10 regions
   top_loc_indices = (
-      rng.sample(range(num_regions), min(10, num_regions))
+      rng.sample(range(num_regions), 10)
       if num_regions >= 10
       else list(range(num_regions))
   )
 
-  # Exponential decay weights
   raw_weights = [math.exp(-0.4 * i) for i in range(len(top_loc_indices))]
   total_w = sum(raw_weights) + 0.05
-  loc_scores = [w / total_w for w in raw_weights]
+  locations = [
+      {
+          'location_id': idx,
+          'location_name': (
+              region_names[idx] if idx < len(region_names) else f'Region {idx}'
+          ),
+          'score': round(w / total_w, 4),
+      }
+      for idx, w in zip(top_loc_indices, raw_weights)
+  ]
 
-  locations = []
-  for idx, score in zip(top_loc_indices, loc_scores):
-    name = region_names[idx] if idx < len(region_names) else f'Region {idx}'
-    locations.append({
-        'location_id': idx,
-        'location_name': name,
-        'score': round(score, 4),
-    })
-
-  # Chronological 160 bins
   target_year = 220 if language == 'latin' else -330
   target_bin = max(
       0, min(_NUM_DATE_BINS - 1, (target_year - _DATE_MIN) // _DATE_INTERVAL)
   )
   sigma = 6.0  # 60-year std deviation
 
-  year_scores = []
-  for b in range(_NUM_DATE_BINS):
-    val = math.exp(-0.5 * ((b - target_bin) / sigma) ** 2)
-    # Add minor noise
-    val += 0.0001 + 0.0002 * rng.random()
-    year_scores.append(val)
+  raw_year_scores = [
+      math.exp(-0.5 * ((b - target_bin) / sigma) ** 2)
+      + 0.0001
+      + 0.0002 * rng.random()
+      for b in range(_NUM_DATE_BINS)
+  ]
+  total_ys = sum(raw_year_scores)
+  year_scores = [round(s / total_ys, 6) for s in raw_year_scores]
 
-  total_ys = sum(year_scores)
-  year_scores = [round(s / total_ys, 6) for s in year_scores]
-
-  years = [_year_bin_to_year(i) for i in range(_NUM_DATE_BINS)]
-  year_dist = {str(y): s for y, s in zip(years, year_scores)}
-  top_idx = max(range(_NUM_DATE_BINS), key=lambda i: year_scores[i])
-  top_year = years[top_idx]
-  weighted_avg_year = round(
-      sum(y * s for y, s in zip(years, year_scores)) / sum(year_scores)
-  )
-
-  # Saliency maps
   date_saliency = [round(0.05 + 0.85 * (rng.random() ** 3), 3) for _ in text]
   loc_saliency = [round(0.05 + 0.85 * (rng.random() ** 3), 3) for _ in text]
 
-  return {
-      'input_text': text,
-      'locations': locations,
-      'year_scores': year_scores,
-      'year_distribution': year_dist,
-      'date_saliency': date_saliency,
-      'location_saliency': loc_saliency,
-      'top_year': top_year,
-      'weighted_average_year': weighted_avg_year,
-  }
+  enriched = _enrich_attribution(
+      {
+          'input_text': text,
+          'locations': locations,
+          'year_scores': year_scores,
+          'date_saliency': date_saliency,
+          'location_saliency': loc_saliency,
+      },
+      [],
+  )
+  assert enriched is not None
+  return enriched
 
 
 def _generate_mock_restoration(
     text: str, language: str, beam_width: int = 100
 ) -> dict[str, Any]:
   """Generates high-fidelity synthetic restoration hypotheses."""
-  seed = int(hashlib.md5(text.encode('utf-8')).hexdigest()[:8], 16)
-  rng = random.Random(seed)
+  rng = _seeded_rng(text)
 
   missing_indices = [i for i, c in enumerate(text) if c in ('?', '#')]
   if not missing_indices:
     return {}
 
-  latin_candidates = [
-      'templum martis',
-      'basilia donat',
-      'antoninus pius',
-      'consul romanus',
-      'imperator caesar',
-      'feliciter vixit',
-      'monumentum posuit',
-      'deae dianae',
-      'senatus populusque',
-      'augusto sacrum',
+  candidates_pool = _MOCK_RESTORATION_CANDIDATES[
+      'latin' if language == 'latin' else 'greek'
   ]
-  greek_candidates = [
-      'θεοις πασι',
-      'βασιλευς μεγας',
-      'ψηφισμα βουλης',
-      'ιερον απολλωνος',
-      'στεφανηφορος',
-      'δημος αθηναιων',
-      'στρατηγος αυτοκρατωρ',
-      'αρχοντος ενιαυτου',
-      'αγαθη τυχη',
-      'μνημης χαριν',
-  ]
-  candidates_pool = (
-      latin_candidates if language == 'latin' else greek_candidates
-  )
 
   predictions = []
   raw_scores = [math.exp(-0.25 * i) for i in range(min(10, beam_width))]
@@ -520,27 +731,21 @@ def _generate_mock_restoration(
     cand_text = candidates_pool[idx % len(candidates_pool)]
 
     text_chars = list(text)
-    restored_pos = []
-    cand_char_idx = 0
-    for pos in missing_indices:
-      rep_char = cand_text[cand_char_idx % len(cand_text)]
-      text_chars[pos] = rep_char
-      restored_pos.append(pos)
-      cand_char_idx += 1
+    for cand_char_idx, pos in enumerate(missing_indices):
+      text_chars[pos] = cand_text[cand_char_idx % len(cand_text)]
 
     predictions.append({
         'text': ''.join(text_chars),
-        'restored': restored_pos,
+        'restored': list(missing_indices),
         'score': score,
     })
 
-  # Saliency for top prediction
   top_pred = predictions[0] if predictions else {'text': text, 'restored': []}
+  top_text = top_pred['text']
+  step_chars = list(text)
   prediction_saliency = []
-  for step_i, r_idx in enumerate(top_pred.get('restored', [])):
-    step_chars = list(text)
-    for p in top_pred.get('restored', [])[: step_i + 1]:
-      step_chars[p] = top_pred['text'][p]
+  for r_idx in top_pred.get('restored', []):
+    step_chars[r_idx] = top_text[r_idx]
     sal_array = [round(0.02 + 0.90 * (rng.random() ** 4), 3) for _ in text]
     prediction_saliency.append({
         'text': ''.join(step_chars),
@@ -550,7 +755,7 @@ def _generate_mock_restoration(
 
   return {
       'input_text': text,
-      'top_prediction': top_pred.get('text', text),
+      'top_prediction': top_text,
       'missing': missing_indices,
       'predictions': predictions,
       'prediction_saliency': prediction_saliency,
@@ -565,221 +770,19 @@ def _generate_mock_contextualization(
     exclude_test_valid: bool = False,
 ) -> dict[str, Any]:
   """Generates high-fidelity synthetic contextualization parallel records."""
-  seed = int(hashlib.md5(text.encode('utf-8')).hexdigest()[:8], 16)
-  rng = random.Random(seed)
+  rng = _seeded_rng(text)
 
-  latin_samples = [
-      (
-          'HD000012',
-          '199228',
-          '21473',
-          'Primurudem Basilia donat in templum Martis votum solvit libens merito',
-          17,
-          'Britannia',
-          301,
-          400,
-          'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD000012',
-      ),
-      (
-          'HD055268',
-          '212458',
-          '14230',
-          'Dibus Manibus Basilia coniugi carissimae et sibi vivus fecit',
-          17,
-          'Britannia',
-          151,
-          270,
-          'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD055268',
-      ),
-      (
-          'EDCS-04500120',
-          '348192',
-          '3190',
-          'In honorem domus divinae templum Martis et Victoriae restituit',
-          53,
-          'Roma',
-          212,
-          245,
-          'http://www.manfredclauss.de/edcs/EDCS-04500120',
-      ),
-      (
-          'EDR102948',
-          '489102',
-          '3190',
-          'Marti Augusto sacrum Titus Flavius basilicam ampliari curavit',
-          53,
-          'Roma',
-          180,
-          230,
-          'http://www.edr-edr.it/edr_programmi/res_complex_comune.php?do=book&id_nr=EDR102948',
-      ),
-      (
-          'HD018492',
-          '158923',
-          '1002',
-          'Voto suscepto basiliam et signum Martis ponendum curavit',
-          30,
-          'Germania inferior',
-          170,
-          235,
-          'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD018492',
-      ),
-      (
-          'HD029481',
-          '284719',
-          '5421',
-          'Deo Marti victori aram posuit pro salute sua et suorum',
-          49,
-          'Pannonia superior',
-          195,
-          260,
-          'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD029481',
-      ),
-      (
-          'EDCS-11200340',
-          '193847',
-          '8721',
-          'Basilia pia vixit annis triginta mensibus quinque diebus decem',
-          3,
-          'Africa Proconsularis',
-          250,
-          320,
-          'http://www.manfredclauss.de/edcs/EDCS-11200340',
-      ),
-      (
-          'HD049281',
-          '502918',
-          '4210',
-          'Iovi Optimo Maximo et Marti conservatori votum libens reddidit',
-          45,
-          'Narbonensis',
-          160,
-          210,
-          'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD049281',
-      ),
-      (
-          'EDR074819',
-          '391820',
-          '3190',
-          'Victoriae Augustae et Marti Pacifero sacrum posuit',
-          53,
-          'Roma',
-          190,
-          250,
-          'http://www.edr-edr.it/edr_programmi/res_complex_comune.php?do=book&id_nr=EDR074819',
-      ),
-      (
-          'HD031829',
-          '410291',
-          '7491',
-          'Dis Deabusque omnibus aram aramque templi Martis dedicavit',
-          13,
-          'Baetica',
-          140,
-          200,
-          'https://edh.ub.uni-heidelberg.de/edh/inschrift/HD031829',
-      ),
+  pool = _MOCK_CONTEXTUALIZATION_SAMPLES[
+      'latin' if language == 'latin' else 'greek'
   ]
-
-  greek_samples = [
-      (
-          'PHI318291',
-          '201948',
-          '1102',
-          'εδοξεν τηι βουληι και τωι δημωι επαινεσαι τον στρατηγον',
-          9,
-          'Attica',
-          -350,
-          -300,
-          'https://inscriptions.packhum.org/text/318291',
-      ),
-      (
-          'PHI194820',
-          '392019',
-          '4401',
-          'επι αρχοντος εν αθηναις μηνυτος πανημου αγαθηι τυχηι',
-          9,
-          'Attica',
-          -320,
-          -270,
-          'https://inscriptions.packhum.org/text/194820',
-      ),
-      (
-          'PHI281940',
-          '491029',
-          '3302',
-          'βασιλευς πτολεμαιος θεος ευεργετης τον ναον ανεθηκεν',
-          30,
-          'Egypt and Nubia',
-          -240,
-          -200,
-          'https://inscriptions.packhum.org/text/281940',
-      ),
-      (
-          'PHI102948',
-          '182940',
-          '5501',
-          'στεφανηφορου πασι θεοις ναον και αλσος καθιερωσαν',
-          42,
-          'Ionia',
-          -210,
-          -150,
-          'https://inscriptions.packhum.org/text/102948',
-      ),
-      (
-          'PHI492810',
-          '581920',
-          '6602',
-          'ιερον απολλωνος πυθιου ψηφισμα δελφων εδοξεν',
-          27,
-          'Delphi',
-          -380,
-          -320,
-          'https://inscriptions.packhum.org/text/492810',
-      ),
-      (
-          'PHI391820',
-          '291029',
-          '2201',
-          'θεοις μεγαλοις σαμοθραξι ευχαριστηριον ανεθηκεν',
-          79,
-          'Thrace',
-          -200,
-          -100,
-          'https://inscriptions.packhum.org/text/391820',
-      ),
-      (
-          'PHI501928',
-          '601928',
-          '7701',
-          'δημος ο εφεσιων ετιμησεν χρυσωι στεφανωι τον πρεσβευτην',
-          42,
-          'Ionia',
-          -180,
-          -120,
-          'https://inscriptions.packhum.org/text/501928',
-      ),
-      (
-          'PHI410291',
-          '381920',
-          '8802',
-          'μνημης χαριν ανεστησεν τον βωμον ευσεβειας ενεκεν',
-          49,
-          'Macedonia',
-          -150,
-          -50,
-          'https://inscriptions.packhum.org/text/410291',
-      ),
-  ]
-
-  pool = latin_samples if language == 'latin' else greek_samples
   name_to_id = {n.lower(): idx for idx, n in enumerate(region_names)}
   eligible = [
       item
       for item in pool
       if not (
           exclude_test_valid
-          and int(hashlib.md5(item[0].encode()).hexdigest(), 16) % 10 in (3, 4)
+          and int(hashlib.md5(item.record_id.encode()).hexdigest(), 16) % 10
+          in (3, 4)
       )
   ]
 
@@ -788,20 +791,22 @@ def _generate_mock_contextualization(
 
   base_score = 0.985
   for i, item in enumerate(eligible[:top_k]):
-    rec_num, tmid, geoid, txt, fallback_lid, lname, dmin, dmax, plink = item
-    lid = name_to_id.get(lname.lower(), fallback_lid)
-    if 0 <= lid < len(region_names):
-      lname = region_names[lid]
+    lid = name_to_id.get(item.location_name.lower(), item.fallback_location_id)
+    lname = (
+        region_names[lid]
+        if 0 <= lid < len(region_names)
+        else item.location_name
+    )
 
     score = round(base_score - (i * 0.035) - (0.01 * rng.random()), 3)
-    ids.append(rec_num)
-    ids_alt.append({'TMid': tmid, 'geoID': geoid})
-    texts.append(txt)
+    ids.append(item.record_id)
+    ids_alt.append({'TMid': item.tmid, 'geoID': item.geoid})
+    texts.append(item.text)
     loc_ids.append(lid)
     loc_names.append(lname)
-    d_mins.append(dmin)
-    d_maxs.append(dmax)
-    partner_links.append(plink)
+    d_mins.append(item.date_min)
+    d_maxs.append(item.date_max)
+    partner_links.append(item.partner_link)
     scores.append(score)
 
   return {
@@ -819,10 +824,9 @@ def _generate_mock_contextualization(
 
 def _generate_mock_embedding(text: str) -> list[float]:
   """Generates a 384-dimensional normalized synthetic vector."""
-  seed = int(hashlib.md5(text.encode('utf-8')).hexdigest()[:8], 16)
-  rng = random.Random(seed)
+  rng = _seeded_rng(text)
   vec = [rng.gauss(0.0, 1.0) for _ in range(384)]
-  norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+  norm = math.hypot(*vec) or 1.0
   return [round(x / norm, 6) for x in vec]
 
 
@@ -921,7 +925,6 @@ def _process_windows(
   for i, window in enumerate(windows):
     print(f'Processing window {i+1}/{len(windows)}...', file=sys.stderr)
 
-    # 1. Attribution
     if args.attribute:
       try:
         attr = inference.attribute(
@@ -931,7 +934,7 @@ def _process_windows(
             alphabet=alphabet,
             vocab_char_size=vocab_char_size,
         )
-        attr_dict = _enrich_attribution(attr, [])
+        attr_dict = _to_dict(attr)
         if attr_dict:
           attr_dict['input_text'] = window
         all_attr.append(attr_dict)
@@ -941,7 +944,6 @@ def _process_windows(
     else:
       all_attr.append(None)
 
-    # 2. Restoration
     if args.restore and ('?' in window or '#' in window):
       try:
         restore = inference.restore(
@@ -954,13 +956,7 @@ def _process_windows(
             temperature=args.restore_temperature,
             unk_restoration_max_len=args.restore_max_len,
         )
-        if hasattr(restore, 'dict'):
-          restore_dict = restore.dict()
-        elif hasattr(restore, 'json'):
-          restore_dict = json.loads(restore.json())
-        else:
-          restore_dict = restore
-
+        restore_dict = _to_dict(restore)
         if restore_dict:
           restore_dict['input_text'] = window
         all_restore.append(restore_dict)
@@ -970,7 +966,6 @@ def _process_windows(
     else:
       all_restore.append(None)
 
-    # 3. Contextualization
     if args.contextualize:
       try:
         ctx = inference.contextualize(
@@ -984,13 +979,7 @@ def _process_windows(
             include_test=include_test,
             top_k=args.contextualize_top_k,
         )
-        if hasattr(ctx, 'dict'):
-          ctx_dict = ctx.dict()
-        elif hasattr(ctx, 'json'):
-          ctx_dict = json.loads(ctx.json())
-        else:
-          ctx_dict = ctx
-        all_ctx.append(ctx_dict)
+        all_ctx.append(_to_dict(ctx))
       except Exception as e:
         print(
             f'Contextualization failed for window {i+1}: {e}', file=sys.stderr
@@ -1027,16 +1016,22 @@ def generate_embedding(
 # ==============================================================================
 
 
+def _format_year(year: int) -> str:
+  """Formats an integer year as '<N> BCE' or '<N> CE'."""
+  return f'{abs(year)} BCE' if year < 0 else f'{year} CE'
+
+
 def _handle_output(
     *,
     output: dict[str, Any],
     args: argparse.Namespace,
-    final_attr: dict[str, Any] | None,
-    final_restore: list[dict[str, Any] | None] | None,
-    final_ctx: list[dict[str, Any] | None] | None,
-    embedding: list[float] | None = None,
 ) -> None:
   """Prints a human-readable inference summary and writes the output JSON."""
+  final_attr = output['attribution']
+  final_restore = output['restoration']
+  final_ctx = output['contextualize']
+  embedding = output['embedding']
+
   print('\n=== Inference Summary ===', file=sys.stderr)
 
   if final_attr:
@@ -1051,37 +1046,34 @@ def _handle_output(
     top_year = final_attr.get('top_year')
     avg_year = final_attr.get('weighted_average_year')
     if top_year is not None:
-      top_str = f'{abs(top_year)} BCE' if top_year < 0 else f'{top_year} CE'
-      print(f'\nMost Probable Year: {top_str}', file=sys.stderr)
+      print(f'\nMost Probable Year: {_format_year(top_year)}', file=sys.stderr)
     if avg_year is not None:
-      avg_str = f'{abs(avg_year)} BCE' if avg_year < 0 else f'{avg_year} CE'
-      print(f'Weighted Average Year: {avg_str}', file=sys.stderr)
+      print(
+          f'Weighted Average Year: {_format_year(avg_year)}', file=sys.stderr
+      )
   elif args.attribute:
     print('\nAttribution: failed or empty', file=sys.stderr)
 
   if final_restore:
     print('\nTop Restorations:', file=sys.stderr)
-    count = 0
-    for window_restore in final_restore:
-      if not window_restore:
-        continue
-      for pred in window_restore.get('predictions', []):
-        if count >= 10:
-          break
-        restored_indices = pred.get('restored', [])
-        text = pred.get('text', '')
-        restored_text = ''.join(
-            text[i] for i in restored_indices if i < len(text)
-        )
-        score = pred.get('score', 0)
-        count += 1
-        print(f'  {count:2d}. {restored_text} ({score:.6f})', file=sys.stderr)
-      if count >= 10:
-        break
+    all_preds = (
+        pred
+        for win in final_restore
+        if win
+        for pred in win.get('predictions', ())
+    )
+    for count, pred in enumerate(itertools.islice(all_preds, 10), 1):
+      restored_indices = pred.get('restored', ())
+      text = pred.get('text', '')
+      restored_text = ''.join(
+          text[i] for i in restored_indices if i < len(text)
+      )
+      score = pred.get('score', 0)
+      print(f'  {count:2d}. {restored_text} ({score:.6f})', file=sys.stderr)
   elif args.restore:
     print('\nRestoration: no ? or # markers found', file=sys.stderr)
 
-  if final_ctx and any(c for c in final_ctx if c is not None):
+  if final_ctx and any(c is not None for c in final_ctx):
     ctx_count = sum(len(c.get('ids', [])) for c in final_ctx if c is not None)
     print(
         f'\nContextualization: {ctx_count} parallels written to output_json',
@@ -1092,7 +1084,9 @@ def _handle_output(
 
   if embedding is not None:
     print(f'\nEmbedding ({len(embedding)} dimensions):', file=sys.stderr)
-    preview = repr(embedding[:5])[:-1] + f', ... ({len(embedding)} floats total)]'
+    preview = (
+        repr(embedding[:5])[:-1] + f', ... ({len(embedding)} floats total)]'
+    )
     print(preview, file=sys.stderr)
 
   print('\n=========================\n', file=sys.stderr)
@@ -1272,26 +1266,19 @@ def main() -> None:
         region_map=region_map,
     )
 
-    if args.attribute:
-      if len(windows) > 1:
-        final_attr = average_attributions(all_attr)
-      else:
-        final_attr = all_attr[0] if all_attr else None
-      region_names_list = _load_region_names(args.language)
-      if final_attr:
-        final_attr = _enrich_attribution(final_attr, region_names_list)
-    else:
-      final_attr = None
-      region_names_list = []
+    final_attr = (
+        _enrich_attribution(
+            average_attributions(all_attr), _load_region_names(args.language)
+        )
+        if args.attribute
+        else None
+    )
 
     final_restore = all_restore if any(all_restore) else None
 
     if args.contextualize:
-      if not region_names_list:
-        region_names_list = _load_region_names(args.language)
-      final_ctx = [
-          _enrich_contextualization(c, region_names_list) for c in all_ctx
-      ]
+      region_names = _load_region_names(args.language)
+      final_ctx = [_enrich_contextualization(c, region_names) for c in all_ctx]
     else:
       final_ctx = None
 
@@ -1312,14 +1299,7 @@ def main() -> None:
       'num_windows': len(windows),
   }
 
-  _handle_output(
-      output=output,
-      args=args,
-      final_attr=final_attr,
-      final_restore=final_restore,
-      final_ctx=final_ctx,
-      embedding=embedding,
-  )
+  _handle_output(output=output, args=args)
 
 
 if __name__ == '__main__':

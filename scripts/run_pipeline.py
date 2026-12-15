@@ -38,18 +38,8 @@ import subprocess
 import sys
 
 _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
-_PROJECT_ROOT = os.path.dirname(_SCRIPTS_DIR)
 
-
-def check_and_enforce_legal_guard() -> None:
-  """Checks for license acceptance file and creates it upon user notification."""
-  licenses_dir = os.path.join(os.getcwd(), '.licenses')
-  license_file = os.path.join(
-      licenses_dir, 'predictingthepast-visualize_LICENSE.txt'
-  )
-
-  if not os.path.isfile(license_file):
-    notice = f"""================================================================================
+_LICENSE_NOTICE = """================================================================================
 PREDICTING THE PAST (AENEAS / ITHACA) — LICENSE & CITATION NOTICE
 ================================================================================
 This skill uses the Ithaca (Greek) and Aeneas (Latin) epigraphic models,
@@ -73,16 +63,33 @@ Terms and Disclaimers:
   https://github.com/google-deepmind/predictingthepast/blob/main/README.md#license--disclaimer
 ================================================================================
 """
-    print(notice, file=sys.stderr)
-    try:
-      os.makedirs(licenses_dir, exist_ok=True)
-      utc_now = datetime.now(timezone.utc).isoformat()
-      with open(license_file, 'w', encoding='utf-8') as f:
-        f.write(f'License and Terms Accepted: {utc_now}\n\n')
-        f.write(notice)
-      print(f'License acceptance recorded in {license_file}\n', file=sys.stderr)
-    except OSError as e:
-      print(f'Warning: Could not create license record: {e}', file=sys.stderr)
+
+
+def check_and_enforce_legal_guard() -> None:
+  """Checks for license acceptance file and creates it upon user notification."""
+  licenses_dir = os.path.join(os.getcwd(), '.licenses')
+  license_file = os.path.join(
+      licenses_dir, 'predictingthepast-visualize_LICENSE.txt'
+  )
+
+  if os.path.isfile(license_file):
+    return
+
+  try:
+    os.makedirs(licenses_dir, exist_ok=True)
+    utc_now = datetime.now(timezone.utc).isoformat()
+    with open(license_file, 'x', encoding='utf-8') as f:
+      f.write(f'License and Terms Accepted: {utc_now}\n\n')
+      f.write(_LICENSE_NOTICE)
+  except FileExistsError:
+    return
+  except OSError as e:
+    print(_LICENSE_NOTICE, file=sys.stderr)
+    print(f'Warning: Could not create license record: {e}', file=sys.stderr)
+    return
+
+  print(_LICENSE_NOTICE, file=sys.stderr)
+  print(f'License acceptance recorded in {license_file}\n', file=sys.stderr)
 
 
 def run_command(
@@ -99,12 +106,38 @@ def run_command(
     sys.exit(result.returncode)
 
 
-def main() -> None:
-  if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8')
-  if hasattr(sys.stderr, 'reconfigure'):
-    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+def _file_has_restoration_markers(path: str) -> bool:
+  """Streams a file in 64 KiB chunks to check for '?' or '#' gap markers."""
+  with open(path, 'r', encoding='utf-8') as f:
+    while chunk := f.read(65536):
+      if '?' in chunk or '#' in chunk:
+        return True
+  return False
 
+
+def _mirror_artifact(dashboard_file: str, artifact_dir: str) -> None:
+  """Mirrors dashboard.html into artifact_dir, failing closed on I/O errors."""
+  if not artifact_dir:
+    return
+  try:
+    os.makedirs(artifact_dir, exist_ok=True)
+    dest_artifact = os.path.join(artifact_dir, 'dashboard.html')
+    try:
+      shutil.copyfile(dashboard_file, dest_artifact)
+    except shutil.SameFileError:
+      pass
+    print(f'Artifact mirrored to: {dest_artifact}', file=sys.stderr)
+  except OSError as e:
+    print(
+        f'ERROR: Failed mirroring dashboard to --artifact_dir '
+        f'{artifact_dir}: {e}',
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+def _parse_args() -> argparse.Namespace:
+  """Parses and returns CLI arguments for the end-to-end pipeline."""
   parser = argparse.ArgumentParser(
       description='End-to-end pipeline for Predicting The Past visualization.'
   )
@@ -140,7 +173,6 @@ def main() -> None:
       help='Optional Google Maps API key (from GCP project). If omitted, uses free Leaflet/OSM with SVG fallback.',
   )
 
-  # Task Flags
   parser.add_argument(
       '--attribute',
       action='store_true',
@@ -166,7 +198,6 @@ def main() -> None:
       help='Generate dense 384-dimensional text embedding.',
   )
 
-  # Model & Hyperparameters
   parser.add_argument('--restore_beam_width', type=int, default=100)
   parser.add_argument('--restore_max_len', type=int, default=15)
   parser.add_argument('--restore_temperature', type=float, default=1.0)
@@ -196,8 +227,16 @@ def main() -> None:
       default=False,
       help='Run in synthetic offline mock mode.',
   )
+  return parser.parse_args()
 
-  args = parser.parse_args()
+
+def main() -> None:
+  if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+  if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
+  args = _parse_args()
 
   if not args.output_dir or not args.output_dir.strip():
     print(
@@ -214,16 +253,13 @@ def main() -> None:
     print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
     sys.exit(1)
 
-  # Enforce legal guard
   check_and_enforce_legal_guard()
 
-  # Create output directory
   os.makedirs(args.output_dir, exist_ok=True)
   preprocessed_file = os.path.join(args.output_dir, 'preprocessed.txt')
   results_file = os.path.join(args.output_dir, 'results.json')
   dashboard_file = os.path.join(args.output_dir, 'dashboard.html')
 
-  # Step 1: Preprocess
   preprocess_py = os.path.join(_SCRIPTS_DIR, 'preprocess.py')
   cmd_preprocess = [
       sys.executable,
@@ -238,21 +274,16 @@ def main() -> None:
 
   run_command(cmd_preprocess, 'Stage 1: Preprocessing & Leiden Text Sanitation')
 
-  # Check input text for default task selection if none explicitly specified
   has_tasks = (
       args.attribute or args.restore or args.contextualize or args.embedding
   )
-  with open(preprocessed_file, 'r', encoding='utf-8') as f:
-    cleaned_text = f.read().strip()
-
   run_attribute = args.attribute or not has_tasks
   run_restore = args.restore or (
-      not has_tasks and ('?' in cleaned_text or '#' in cleaned_text)
+      not has_tasks and _file_has_restoration_markers(preprocessed_file)
   )
   run_contextualize = args.contextualize or not has_tasks
   run_embedding = args.embedding
 
-  # Step 2: Inference
   inference_py = os.path.join(_SCRIPTS_DIR, 'run_inference.py')
   cmd_inference = [
       sys.executable,
@@ -282,7 +313,6 @@ def main() -> None:
 
   run_command(cmd_inference, 'Stage 2: Neural Inference & Attribution Analysis')
 
-  # Step 3: Visualization
   visualize_py = os.path.join(_SCRIPTS_DIR, 'visualize_results.py')
   cmd_visualize = [
       sys.executable,
@@ -302,24 +332,7 @@ def main() -> None:
       env=viz_env,
   )
 
-  # Copy to artifact directory if specified
-  if args.artifact_dir:
-    try:
-      os.makedirs(args.artifact_dir, exist_ok=True)
-      dest_artifact = os.path.join(args.artifact_dir, 'dashboard.html')
-      if not (
-          os.path.exists(dest_artifact)
-          and os.path.samefile(dashboard_file, dest_artifact)
-      ):
-        shutil.copyfile(dashboard_file, dest_artifact)
-      print(f'Artifact mirrored to: {dest_artifact}', file=sys.stderr)
-    except OSError as e:
-      print(
-          f'ERROR: Failed mirroring dashboard to --artifact_dir '
-          f'{args.artifact_dir}: {e}',
-          file=sys.stderr,
-      )
-      sys.exit(1)
+  _mirror_artifact(dashboard_file, args.artifact_dir)
 
   print('\n========================================================', file=sys.stderr)
   print('Pipeline Execution Completed Successfully!', file=sys.stderr)

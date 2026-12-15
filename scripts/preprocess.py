@@ -42,6 +42,46 @@ SPECIAL_CHARS: list[str] = [' ', '-', '_', '.', '?', '#', '0']
 
 MIN_LEN: int = 25
 
+_ARABIC_DIGITS_RE = re.compile(r'[0-9]+')
+# Partitioned non-empty Roman numeral pattern (1..3999) so the regex engine
+# never matches empty strings at every word boundary.
+_ROMAN_NUMERAL_RE = re.compile(
+    r'\b(?:'
+    r'm{1,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})'
+    r'|(?:cm|cd|dc{0,3}|c{1,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})'
+    r'|(?:xc|xl|lx{0,3}|x{1,3})(?:ix|iv|v?i{0,3})'
+    r'|(?:ix|iv|vi{0,3}|i{1,3})'
+    r')\b'
+)
+_LATIN_PUNCT_RE = re.compile(r'[!,;\xb7]')
+_SQUARE_BRACKETS_RE = re.compile(r'\[([^\]]*)\]')
+_PAREN_BRACKETS_RE = re.compile(r'\(([^\)]*)\)')
+_ANGLE_BRACKETS_RE = re.compile(r'<([^>]*)>')
+_CURLY_BRACKETS_RE = re.compile(r'{[^}]*}')
+
+_GREEK_PRE_BRACKET_TRANS = str.maketrans({'ϲ': 'σ', '〚': '[', '〛': ']'})
+_GREEK_PUNCT_TRANS = str.maketrans({
+    ';': '.',
+    '\xb7': '.',
+    '\u2013': '-',
+    '\u2014': '-',
+})
+
+# Runs of disallowed chars or spaces collapse to a single space in one C pass.
+_LATIN_INVALID_OR_SPACE_RE = re.compile(
+    f"[^{''.join(re.escape(c) for c in LATIN_ALPHABET + SPECIAL_CHARS if c != ' ')}]+"
+)
+_GREEK_INVALID_OR_SPACE_RE = re.compile(
+    f"[^{''.join(re.escape(c) for c in GREEK_ALPHABET + SPECIAL_CHARS if c != ' ')}]+"
+)
+
+
+def _strip_editorial_brackets(text: str) -> str:
+  """Removes editorial brackets ([...], (...), <...>) while keeping contents."""
+  text = _SQUARE_BRACKETS_RE.sub(r'\1', text)
+  text = _PAREN_BRACKETS_RE.sub(r'\1', text)
+  return _ANGLE_BRACKETS_RE.sub(r'\1', text)
+
 
 def strip_accents(text: str) -> str:
   """Remove combining diacritical marks (accents) from Greek text.
@@ -75,13 +115,8 @@ def numerals_to_zero(text: str) -> str:
   Returns:
       Text with numerals replaced by '0'.
   """
-  text = re.sub(r'[0-9]+', '0', text)
-  text = re.sub(
-      r'\b(m{0,3})(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})\b',
-      lambda m: '0' if m.group(0) else m.group(0),
-      text,
-  )
-  return text
+  text = _ARABIC_DIGITS_RE.sub('0', text)
+  return _ROMAN_NUMERAL_RE.sub('0', text)
 
 
 def greek_numerals_to_zero(text: str) -> str:
@@ -96,8 +131,7 @@ def greek_numerals_to_zero(text: str) -> str:
   Returns:
       Text with Arabic digit sequences replaced by '0'.
   """
-  text = re.sub(r'[0-9]+', '0', text)
-  return text
+  return _ARABIC_DIGITS_RE.sub('0', text)
 
 
 def validate_restoration_markers(text: str) -> list[str]:
@@ -135,8 +169,7 @@ def preprocess_latin(text: str) -> str:
     2. Strip punctuation (!, comma, semicolon, middle dot).
     3. Remove editorial brackets ([...], (...), <...>) keeping their contents.
     4. Convert Arabic digits and Roman numerals to '0'.
-    5. Filter to valid Latin alphabet + special characters.
-    6. Collapse whitespace.
+    5. Filter to valid Latin alphabet + special characters and collapse spaces.
 
   Args:
       text: Raw Latin inscription text.
@@ -144,23 +177,13 @@ def preprocess_latin(text: str) -> str:
   Returns:
       Cleaned text containing only valid characters.
   """
-  text = text.replace('\\n', ' ').replace('\n', ' ')
-
-  text = text.lower()
-
-  text = re.sub(r'[!,;\xb7]', '', text)
-
-  text = re.sub(r'\[([^\]]*)\]', r'\1', text)
-  text = re.sub(r'\(([^\)]*)\)', r'\1', text)
-  text = re.sub(r'<([^>]*)>', r'\1', text)
-
+  text = text.replace('\\n', ' ').replace('\n', ' ').lower()
+  text = _LATIN_PUNCT_RE.sub('', text)
+  # Strip Leiden brackets before numeral conversion so restored letters inside
+  # words (e.g. a[v]gustus, fil[i]us) are not misread as standalone Roman numerals.
+  text = _strip_editorial_brackets(text)
   text = numerals_to_zero(text)
-
-  valid = set(LATIN_ALPHABET + SPECIAL_CHARS)
-  text = ''.join(c if c in valid else ' ' for c in text)
-
-  text = re.sub(r'\s+', ' ', text).strip()
-  return text
+  return _LATIN_INVALID_OR_SPACE_RE.sub(' ', text).strip(' ')
 
 
 def preprocess_greek(text: str) -> str:
@@ -170,14 +193,11 @@ def preprocess_greek(text: str) -> str:
     1. Lowercase the entire text.
     2. Remove combining diacritical marks (accents).
     3. Convert Arabic digit sequences to '0'.
-    4. Normalize lunate sigma (ϲ -> σ).
-    5. Normalize double brackets (〚/〛 -> [/]).
-    6. Strip angle-bracket editorial additions (<...>) keeping contents.
-    7. Remove curly-bracket editorial comments ({...}).
-    8. Strip parenthetical brackets ((...)) keeping their contents.
-    9. Normalize em-dashes and en-dashes to hyphens.
-   10. Filter to valid Greek alphabet + special characters.
-   11. Collapse whitespace.
+    4. Normalize lunate sigma (ϲ -> σ) and double brackets (〚/〛 -> [/]).
+    5. Strip editorial brackets ([...], (...), <...>) keeping their contents.
+    6. Remove curly-bracket editorial comments ({...}).
+    7. Normalize semicolon/middle dot to period and en/em-dashes to hyphens.
+    8. Filter to valid Greek alphabet + special characters and collapse spaces.
 
   Args:
       text: Raw Greek inscription text.
@@ -185,35 +205,14 @@ def preprocess_greek(text: str) -> str:
   Returns:
       Cleaned text containing only valid characters.
   """
-  text = text.replace('\\n', ' ').replace('\n', ' ')
-
-  text = text.lower()
-
+  text = text.replace('\\n', ' ').replace('\n', ' ').lower()
   text = strip_accents(text)
-
   text = greek_numerals_to_zero(text)
-
-  text = text.replace('ϲ', 'σ')
-
-  text = re.sub(r'〚', '[', text)
-  text = re.sub(r'〛', ']', text)
-
-  text = re.sub(r'\[([^\]]*)\]', r'\1', text)
-  text = re.sub(r'\(([^\)]*)\)', r'\1', text)
-  text = re.sub(r'<([^>]*)>', r'\1', text)
-
-  text = re.sub(r'{[^}]*}', '', text)
-
-  text = re.sub(r'[;·\xb7]', '.', text)
-
-  text = text.replace('\u2013', '-')
-  text = text.replace('\u2014', '-')
-
-  valid = set(GREEK_ALPHABET + SPECIAL_CHARS)
-  text = ''.join(c if c in valid else ' ' for c in text)
-
-  text = re.sub(r'\s+', ' ', text).strip()
-  return text
+  text = text.translate(_GREEK_PRE_BRACKET_TRANS)
+  text = _strip_editorial_brackets(text)
+  text = _CURLY_BRACKETS_RE.sub('', text)
+  text = text.translate(_GREEK_PUNCT_TRANS)
+  return _GREEK_INVALID_OR_SPACE_RE.sub(' ', text).strip(' ')
 
 
 def main() -> None:
