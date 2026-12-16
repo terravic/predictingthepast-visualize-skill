@@ -14,7 +14,6 @@
 
 """Unit tests for Legal Guard verification and license file creation."""
 
-import os
 from run_pipeline import check_and_enforce_legal_guard
 
 

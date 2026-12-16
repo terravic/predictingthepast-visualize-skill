@@ -7,12 +7,34 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Roboto+Mono:wght@400;500;600&family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+<script>
+  (function() {
+    var storageKey = 'ptp-dashboard-theme';
+    var mode = 'system';
+    try {
+      var saved = localStorage.getItem(storageKey);
+      if (saved === 'light' || saved === 'dark' || saved === 'system') {
+        mode = saved;
+      }
+    } catch (e) {}
+    var prefersDark = false;
+    try {
+      prefersDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    } catch (e) {}
+    var effective = mode;
+    if (mode === 'system') {
+      effective = prefersDark ? 'dark' : 'light';
+    }
+    document.documentElement.setAttribute('data-theme', effective);
+    document.documentElement.setAttribute('data-theme-mode', mode);
+  })();
+</script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <style>
   :root {
+    color-scheme: light;
     --primary: #1a237e;
-    --primary-light: #534bae;
     --bg: #f4f6f9;
     --surface: #ffffff;
     --card-border: #e0e0e0;
@@ -20,14 +42,12 @@
     --text-muted: #616161;
     --subtle-bg: #fafafa;
     --mono-bg: #ffffff;
-    --stone-bg: #2d2a26;
-    --stone-text: #e0dacf;
     --stone-shadow: 3px 3px 2px rgba(0,0,0,0.85), -1px -1px 2px rgba(255,255,255,0.25);
   }
 
-  body.dark-theme {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
     --primary: #7986cb;
-    --primary-light: #9fa8da;
     --bg: #121212;
     --surface: #1e1e1e;
     --card-border: #2e2e2e;
@@ -35,8 +55,6 @@
     --text-muted: #9e9e9e;
     --subtle-bg: #252525;
     --mono-bg: #181818;
-    --stone-bg: #181614;
-    --stone-text: #d4cebe;
     --stone-shadow: 2px 2px 3px rgba(0,0,0,0.9), -1px -1px 1px rgba(255,255,255,0.1);
   }
 
@@ -51,13 +69,12 @@
   }
   .container { max-width: 1200px; margin: 0 auto; }
 
-  /* Top Navigation & Minimalist Theme Toggle */
+  /* Top Navigation & 3-Way Theme Selector */
   header {
     background: var(--surface);
     border-radius: 8px;
     padding: 20px 28px;
     margin-bottom: 24px;
-    border-left: 6px solid var(--primary);
     box-shadow: 0 2px 6px rgba(0,0,0,0.06);
     display: flex;
     justify-content: space-between;
@@ -66,28 +83,50 @@
   }
   .title-group h1 { font-family: 'Cinzel', serif; font-size: 1.85em; color: var(--primary); margin-bottom: 2px; }
   .title-group .subtitle { color: var(--text-muted); font-size: 14px; }
-  
+
   .header-actions { display: flex; align-items: center; gap: 10px; }
-  
-  /* Minimalist Theme Toggle (Icon Only) */
-  .theme-btn {
+
+  /* 3-Way Segmented Theme Selector (Icon Only) */
+  .theme-selector {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
     background: var(--subtle-bg);
     border: 1px solid var(--card-border);
-    color: var(--text);
-    width: 38px;
-    height: 38px;
-    border-radius: 50%;
+  }
+  .theme-selector-btn {
+    width: 30px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-muted);
     cursor: pointer;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: background 0.2s, transform 0.2s;
+    transition: background 0.18s, color 0.18s, box-shadow 0.18s;
   }
-  .theme-btn:hover {
+  .theme-selector-btn:hover {
+    color: var(--text);
     background: var(--card-border);
-    transform: scale(1.05);
   }
-  .theme-btn svg { width: 20px; height: 20px; fill: currentColor; }
+  .theme-selector-btn:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+  }
+  .theme-selector-btn[aria-pressed="true"] {
+    background: var(--primary);
+    color: #ffffff;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.16);
+  }
+  .theme-selector-btn svg {
+    display: block;
+    flex-shrink: 0;
+  }
 
   .action-btn {
     background: var(--subtle-bg);
@@ -106,7 +145,7 @@
   .action-btn:hover { background: var(--card-border); }
   .action-btn-primary { background: var(--primary); color: #ffffff; border-color: var(--primary); }
   .action-btn-primary:hover { opacity: 0.92; background: var(--primary); }
-  
+
   .card-section {
     background: var(--surface);
     border-radius: 8px;
@@ -167,8 +206,8 @@
   .badge-loc { background: rgba(123, 31, 162, 0.15); color: #7b1fa2; border: 1px solid rgba(123, 31, 162, 0.3); }
   .badge-entity { background: #fff3e0; color: #e65100; border: 1px solid #ffe0b2; font-weight: bold; font-size: 11px; }
   .badge-formula { background: #e8f5e9; color: #2e7d32; border: 1px solid #c8e6c9; font-weight: bold; font-size: 11px; }
-  body.dark-theme .badge-entity { background: #3e2723; color: #ffb74d; border-color: #5d4037; }
-  body.dark-theme .badge-formula { background: #1b5e20; color: #a5d6a7; border-color: #2e7d32; }
+  :root[data-theme="dark"] .badge-entity { background: #3e2723; color: #ffb74d; border-color: #5d4037; }
+  :root[data-theme="dark"] .badge-formula { background: #1b5e20; color: #a5d6a7; border-color: #2e7d32; }
   .rank-badge { background: var(--subtle-bg); padding: 2px 6px; border-radius: 4px; font-size: 12px; font-weight: bold; }
   .top-rank { background: #d32f2f; color: white; }
   .window-badge { background: rgba(0, 105, 92, 0.12); color: #00695c; padding: 2px 6px; border-radius: 4px; font-size: 11px; }
@@ -183,7 +222,7 @@
   .stone-control-group input[type="range"] { width: 140px; cursor: pointer; }
   .stone-select { background: var(--surface); border: 1px solid var(--card-border); color: var(--text); padding: 4px 8px; border-radius: 4px; font-size: 13px; }
   .rubric-toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-  
+
   .stone-slab {
     border-radius: 8px;
     padding: 30px 24px;
@@ -219,7 +258,7 @@
   }
   .stone-rubricated .stone-char {
     color: #c62828 !important;
-    text-shadow: inset 0 1px 2px rgba(0,0,0,0.8), 0 0 1px rgba(183,28,28,0.5) !important;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.8), 0 0 1px rgba(183,28,28,0.5) !important;
   }
   .stone-rubricated .stone-restored {
     color: #ff5252 !important;
@@ -258,7 +297,7 @@
   .epoch-empire { background: #fff3e0; color: #e65100; }
   .epoch-late { background: #fce4ec; color: #c2185b; }
   .epoch-byz { background: #f3e5f5; color: #7b1fa2; }
-  body.dark-theme .epoch-tag { opacity: 0.85; filter: contrast(1.1); }
+  :root[data-theme="dark"] .epoch-tag { opacity: 0.85; filter: contrast(1.1); }
 
   /* Saliency & Monospace */
   .saliency-box {
@@ -306,7 +345,7 @@
   .sim-badge { background: rgba(76, 175, 80, 0.15); color: #43a047; font-weight: bold; font-size: 12px; padding: 2px 8px; border-radius: 4px; }
   .concordance-text { font-size: 14px; color: var(--text); line-height: 1.5; margin-bottom: 14px; height: 75px; overflow-y: auto; background: var(--subtle-bg); padding: 8px; border-radius: 4px; border: 1px solid var(--card-border); }
   .shared-token { background: #fff9c4; color: #d84315; font-weight: 500; padding: 0 2px; border-radius: 2px; }
-  body.dark-theme .shared-token { background: #fbc02d; color: #000; }
+  :root[data-theme="dark"] .shared-token { background: #fbc02d; color: #000; }
   .card-meta { font-size: 12px; color: var(--text-muted); border-top: 1px solid var(--card-border); padding-top: 10px; }
   .card-meta div { margin-bottom: 3px; }
   .card-meta a { color: var(--primary); text-decoration: none; }
@@ -315,25 +354,22 @@
 
   /* Map & Leaflet Theming */
   .map-container { border: 1px solid var(--card-border); }
-  body.dark-theme .leaflet-tile {
-    filter: brightness(0.65) invert(1) contrast(3) hue-rotate(200deg) saturate(0.35) brightness(0.75);
-  }
-  body.dark-theme .leaflet-container {
+  :root[data-theme="dark"] .leaflet-container {
     background: #1e1e1e;
   }
-  body.dark-theme .leaflet-popup-content-wrapper,
-  body.dark-theme .leaflet-popup-tip {
+  :root[data-theme="dark"] .leaflet-popup-content-wrapper,
+  :root[data-theme="dark"] .leaflet-popup-tip {
     background: #252525;
     color: #e0e0e0;
     box-shadow: 0 3px 14px rgba(0,0,0,0.5);
   }
-  body.dark-theme .leaflet-control-zoom a,
-  body.dark-theme .leaflet-control-attribution {
+  :root[data-theme="dark"] .leaflet-control-zoom a,
+  :root[data-theme="dark"] .leaflet-control-attribution {
     background: #252525 !important;
     color: #9e9e9e !important;
     border-color: #333333 !important;
   }
-  body.dark-theme .leaflet-control-attribution a {
+  :root[data-theme="dark"] .leaflet-control-attribution a {
     color: #7986cb !important;
   }
 
@@ -424,12 +460,11 @@
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
       Copy JSON
     </button>
-    <button id="themeToggle" class="theme-btn" onclick="toggleTheme()" title="Toggle Light/Dark Theme">
-      <!-- Sun icon by default -->
-      <svg id="sunIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
-      <!-- Moon icon hidden by default -->
-      <svg id="moonIcon" style="display:none;" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-    </button>
+    <div id="themeSelector" class="theme-selector" role="group" aria-label="Color theme">
+      <button type="button" id="themeBtnLight" class="theme-selector-btn" data-theme="light" title="Light theme" aria-label="Light theme" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg></button>
+      <button type="button" id="themeBtnDark" class="theme-selector-btn" data-theme="dark" title="Dark theme" aria-label="Dark theme" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg></button>
+      <button type="button" id="themeBtnSystem" class="theme-selector-btn" data-theme="system" title="System theme" aria-label="System theme" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg></button>
+    </div>
   </div>
 </header>
 
@@ -476,36 +511,48 @@
     </div>
 
     <script>
-      function updateStoneLighting(deg) {
-        document.getElementById('angleVal').innerHTML = deg + '&deg;';
-        var rad = deg * (Math.PI / 180);
-        var x = Math.round(Math.cos(rad) * 4);
-        var y = Math.round(Math.sin(rad) * 4);
-        var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), -' + (x/2) + 'px -' + (y/2) + 'px 2px rgba(255,255,255,0.25)';
-        var stone = document.getElementById('epigraphicStone');
-        if (stone) {
-          stone.style.setProperty('--stone-shadow', shadow);
-        }
-      }
+      (function() {
+        var angleValEl = null;
+        var stoneEl = null;
+        var rubricToggleEl = null;
+        var lastShadow = '';
 
-      function updateStoneMaterial(mat) {
-        var stone = document.getElementById('epigraphicStone');
-        if (!stone) return;
-        stone.className = 'stone-slab mat-' + mat;
-        if (document.getElementById('rubricToggle').checked) {
-          stone.classList.add('stone-rubricated');
+        function getStone() {
+          return stoneEl || (stoneEl = document.getElementById('epigraphicStone'));
         }
-      }
 
-      function toggleRubrication(enabled) {
-        var stone = document.getElementById('epigraphicStone');
-        if (!stone) return;
-        if (enabled) {
-          stone.classList.add('stone-rubricated');
-        } else {
-          stone.classList.remove('stone-rubricated');
-        }
-      }
+        window.updateStoneLighting = function(deg) {
+          if (!angleValEl) angleValEl = document.getElementById('angleVal');
+          if (angleValEl) angleValEl.textContent = deg + '\u00B0';
+          var rad = deg * (Math.PI / 180);
+          var x = Math.round(Math.cos(rad) * 4);
+          var y = Math.round(Math.sin(rad) * 4);
+          var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), -' + (x/2) + 'px -' + (y/2) + 'px 2px rgba(255,255,255,0.25)';
+          if (shadow === lastShadow) return;
+          lastShadow = shadow;
+          var stone = getStone();
+          if (stone) {
+            stone.style.setProperty('--stone-shadow', shadow);
+          }
+        };
+
+        window.toggleRubrication = function(enabled) {
+          var stone = getStone();
+          if (stone) {
+            stone.classList.toggle('stone-rubricated', Boolean(enabled));
+          }
+        };
+
+        window.updateStoneMaterial = function(mat) {
+          var stone = getStone();
+          if (!stone) return;
+          stone.className = 'stone-slab mat-' + mat;
+          if (!rubricToggleEl) rubricToggleEl = document.getElementById('rubricToggle');
+          if (rubricToggleEl && rubricToggleEl.checked) {
+            window.toggleRubrication(true);
+          }
+        };
+      })();
     </script>
   </section>
   
@@ -526,13 +573,13 @@
         <span id="epochFilterDisplay">All Historical Eras (-800 BCE to 800 CE)</span>
       </div>
       <div class="epoch-chips">
-        <button class="epoch-chip active" onclick="setEpochFilter(-800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
-        <button class="epoch-chip" onclick="setEpochFilter(-800, -500, 'Archaic Period (-800 to -500 BCE)')">Archaic</button>
-        <button class="epoch-chip" onclick="setEpochFilter(-500, -323, 'Classical Period (-500 to -323 BCE)')">Classical</button>
-        <button class="epoch-chip" onclick="setEpochFilter(-323, -31, 'Hellenistic / Republic (-323 to -31 BCE)')">Hellenistic / Rep.</button>
-        <button class="epoch-chip" onclick="setEpochFilter(-31, 284, 'Principate / Empire (-31 BCE to 284 CE)')">Principate / Empire</button>
-        <button class="epoch-chip" onclick="setEpochFilter(284, 476, 'Late Roman / Dominate (284 to 476 CE)')">Late Roman</button>
-        <button class="epoch-chip" onclick="setEpochFilter(476, 800, 'Late Antiquity / Byzantine (476 to 800 CE)')">Late Antiquity</button>
+        <button class="epoch-chip active" onclick="setEpochFilter(this, -800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, -800, -500, 'Archaic Period (-800 to -500 BCE)')">Archaic</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, -500, -323, 'Classical Period (-500 to -323 BCE)')">Classical</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, -323, -31, 'Hellenistic / Republic (-323 to -31 BCE)')">Hellenistic / Rep.</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, -31, 284, 'Principate / Empire (-31 BCE to 284 CE)')">Principate / Empire</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, 284, 476, 'Late Roman / Dominate (284 to 476 CE)')">Late Roman</button>
+        <button class="epoch-chip" onclick="setEpochFilter(this, 476, 800, 'Late Antiquity / Byzantine (476 to 800 CE)')">Late Antiquity</button>
       </div>
     </div>
 
@@ -581,62 +628,88 @@ Lat: 37.89, Lng: -4.78</title></polygon>
 
     <script>
       (function() {
-        var markersData = [{"name": "Cyprus", "lat": 34.7768, "lng": 32.4245, "score": 33.0, "rank": 1, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Thracia", "lat": 41.5, "lng": 25.0, "score": 22.1, "rank": 2, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Cappadocia", "lat": 39.25, "lng": 35.75, "score": 14.8, "rank": 3, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Germania inferior", "lat": 50.9375, "lng": 6.9603, "score": 10.0, "rank": 4, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Pannonia superior", "lat": 48.0772, "lng": 16.8583, "score": 6.7, "rank": 5, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Lycia et Pamphylia", "lat": 36.8969, "lng": 30.7133, "score": 4.5, "rank": 6, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Hispania citerior", "lat": 41.1189, "lng": 1.245, "score": 3.0, "rank": 7, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Mesopotamia", "lat": 37.5, "lng": 39.5, "score": 2.0, "rank": 8, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Macedonia", "lat": 41.25, "lng": 21.75, "score": 1.4, "rank": 9, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Britannia", "lat": 52.5, "lng": -2.5, "score": 0.9, "rank": 10, "type": "provenance", "date_min": 225, "date_max": 225}, {"name": "Parallel: HD000012 (Britannia)", "lat": 52.5, "lng": -2.5, "score": null, "rank": null, "type": "parallel", "date_min": 301, "date_max": 400}, {"name": "Parallel: HD055268 (Britannia)", "lat": 52.5, "lng": -2.5, "score": null, "rank": null, "type": "parallel", "date_min": 151, "date_max": 270}, {"name": "Parallel: EDCS-04500120 (Roma)", "lat": 41.9028, "lng": 12.4964, "score": null, "rank": null, "type": "parallel", "date_min": 212, "date_max": 245}, {"name": "Parallel: EDR102948 (Roma)", "lat": 41.9028, "lng": 12.4964, "score": null, "rank": null, "type": "parallel", "date_min": 180, "date_max": 230}, {"name": "Parallel: HD018492 (Germania Inferior)", "lat": 50.9375, "lng": 6.9603, "score": null, "rank": null, "type": "parallel", "date_min": 170, "date_max": 235}, {"name": "Parallel: HD029481 (Pannonia Superior)", "lat": 48.0772, "lng": 16.8583, "score": null, "rank": null, "type": "parallel", "date_min": 195, "date_max": 260}, {"name": "Parallel: EDCS-11200340 (Africa Proconsularis)", "lat": 32.5, "lng": 12.5, "score": null, "rank": null, "type": "parallel", "date_min": 250, "date_max": 320}, {"name": "Parallel: EDR074819 (Roma)", "lat": 41.9028, "lng": 12.4964, "score": null, "rank": null, "type": "parallel", "date_min": 190, "date_max": 250}, {"name": "Parallel: HD031829 (Baetica)", "lat": 37.8882, "lng": -4.7794, "score": null, "rank": null, "type": "parallel", "date_min": 140, "date_max": 200}];
-        var hasGmapsKey = false;
-        var gmapInstance = null;
-        var leafletMapInstance = null;
-        var leafletTileLayer = null;
-        var leafletMarkerLayers = [];
-        var leafletArcLayers = [];
+        var markersData = [{"name": "Cyprus", "lat": 34.7768, "lng": 32.4245, "score": 33.0, "rank": 1, "type": "provenance"}, {"name": "Thracia", "lat": 41.5, "lng": 25.0, "score": 22.1, "rank": 2, "type": "provenance"}, {"name": "Cappadocia", "lat": 39.25, "lng": 35.75, "score": 14.8, "rank": 3, "type": "provenance"}, {"name": "Germania inferior", "lat": 50.9375, "lng": 6.9603, "score": 10.0, "rank": 4, "type": "provenance"}, {"name": "Pannonia superior", "lat": 48.0772, "lng": 16.8583, "score": 6.7, "rank": 5, "type": "provenance"}, {"name": "Lycia et Pamphylia", "lat": 36.8969, "lng": 30.7133, "score": 4.5, "rank": 6, "type": "provenance"}, {"name": "Hispania citerior", "lat": 41.1189, "lng": 1.245, "score": 3.0, "rank": 7, "type": "provenance"}, {"name": "Mesopotamia", "lat": 37.5, "lng": 39.5, "score": 2.0, "rank": 8, "type": "provenance"}, {"name": "Macedonia", "lat": 41.25, "lng": 21.75, "score": 1.4, "rank": 9, "type": "provenance"}, {"name": "Britannia", "lat": 52.5, "lng": -2.5, "score": 0.9, "rank": 10, "type": "provenance"}, {"name": "Parallel: HD000012 (Britannia)", "lat": 52.5, "lng": -2.5, "score": null, "rank": null, "type": "parallel", "date_min": 301, "date_max": 400}, {"name": "Parallel: HD055268 (Britannia)", "lat": 52.5, "lng": -2.5, "score": null, "rank": null, "type": "parallel", "date_min": 151, "date_max": 270}, {"name": "Parallel: EDCS-04500120 (Roma)", "lat": 41.9028, "lng": 12.4964, "score": null, "rank": null, "type": "parallel", "date_min": 212, "date_max": 245}, {"name": "Parallel: EDR102948 (Roma)", "lat": 41.9028, "lng": 12.4964, "score": null, "rank": null, "type": "parallel", "date_min": 180, "date_max": 230}, {"name": "Parallel: HD018492 (Germania Inferior)", "lat": 50.9375, "lng": 6.9603, "score": null, "rank": null, "type": "parallel", "date_min": 170, "date_max": 235}, {"name": "Parallel: HD029481 (Pannonia Superior)", "lat": 48.0772, "lng": 16.8583, "score": null, "rank": null, "type": "parallel", "date_min": 195, "date_max": 260}, {"name": "Parallel: EDCS-11200340 (Africa Proconsularis)", "lat": 32.5, "lng": 12.5, "score": null, "rank": null, "type": "parallel", "date_min": 250, "date_max": 320}, {"name": "Parallel: EDR074819 (Roma)", "lat": 41.9028, "lng": 12.4964, "score": null, "rank": null, "type": "parallel", "date_min": 190, "date_max": 250}, {"name": "Parallel: HD031829 (Baetica)", "lat": 37.8882, "lng": -4.7794, "score": null, "rank": null, "type": "parallel", "date_min": 140, "date_max": 200}];
+        var rank1Marker = markersData.find(function(m) { return m.type === 'provenance' && m.rank === 1; }) || null;
+        var currentEpochMin = -800;
+        var currentEpochMax = 800;
 
-        window.currentEpochMin = -800;
-        window.currentEpochMax = 800;
-
-        function getTileUrl(isDark) {
-          return isDark 
-            ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
-            : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}';
+        function escapeHtml(str) {
+          return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
         }
+
+        function isMarkerInEpoch(m) {
+          if (m.type !== 'parallel' || (m.date_min === null && m.date_max === null)) {
+            return true;
+          }
+          var dMin = m.date_min !== null ? m.date_min : -800;
+          var dMax = m.date_max !== null ? m.date_max : 800;
+          return dMax >= currentEpochMin && dMin <= currentEpochMax;
+        }
+
+        function showSvgMapFallback() {
+          var mapDiv = document.getElementById('map');
+          if (mapDiv) mapDiv.style.display = 'none';
+          var fallback = document.getElementById('svgMapFallback');
+          if (fallback) fallback.style.display = 'block';
+        }
+        window.showSvgMapFallback = showSvgMapFallback;
 
         function createCurvePoints(lat1, lng1, lat2, lng2) {
           var points = [];
           var steps = 25;
           var midLat = (lat1 + lat2) / 2 + Math.abs(lng2 - lng1) * 0.15;
           var midLng = (lng1 + lng2) / 2;
-          for (var t = 0; t <= 1; t += 1 / steps) {
-            var lat = (1 - t) * (1 - t) * lat1 + 2 * (1 - t) * t * midLat + t * t * lat2;
-            var lng = (1 - t) * (1 - t) * lng1 + 2 * (1 - t) * t * midLng + t * t * lng2;
-            points.push([lat, lng]);
+          for (var i = 0; i <= steps; i++) {
+            var t = i / steps;
+            var u = 1 - t;
+            points.push([
+              u * u * lat1 + 2 * u * t * midLat + t * t * lat2,
+              u * u * lng1 + 2 * u * t * midLng + t * t * lng2
+            ]);
           }
           return points;
+        }
+
+        function formatMarkerPopup(m) {
+          if (m.type === 'provenance') {
+            return (
+              '<strong>Rank #' + escapeHtml(m.rank) + ': ' + escapeHtml(m.name) + '</strong><br>' +
+              'Probability: ' + escapeHtml(m.score) + '%<br>' +
+              'Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4)
+            );
+          }
+          return '<strong>' + escapeHtml(m.name) + '</strong><br>Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4);
+        }
+
+        var leafletMapInstance = null;
+        var leafletTileLayer = null;
+        var leafletOverlays = [];
+
+        function getTileUrl(isDark) {
+          return isDark
+            ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+            : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}';
         }
 
         function renderLeafletMarkersAndArcs() {
           if (!leafletMapInstance) return;
 
-          leafletMarkerLayers.forEach(function(l) { leafletMapInstance.removeLayer(l); });
-          leafletArcLayers.forEach(function(l) { leafletMapInstance.removeLayer(l); });
-          leafletMarkerLayers = [];
-          leafletArcLayers = [];
-
-          var rank1 = null;
-          markersData.forEach(function(m) {
-            if (m.type === 'provenance' && m.rank === 1) rank1 = m;
-          });
+          leafletOverlays.forEach(function(l) { leafletMapInstance.removeLayer(l); });
+          leafletOverlays = [];
 
           var group = [];
 
           markersData.forEach(function(m) {
-            if (m.type === 'parallel' && (m.date_min !== null || m.date_max !== null)) {
-              var dMin = m.date_min !== null ? m.date_min : -800;
-              var dMax = m.date_max !== null ? m.date_max : 800;
-              if (dMax < window.currentEpochMin || dMin > window.currentEpochMax) {
-                return;
-              }
-            }
+            if (!isMarkerInEpoch(m)) return;
 
             var latLng = [m.lat, m.lng];
             group.push(latLng);
+            var popupHtml = formatMarkerPopup(m);
 
             if (m.type === 'provenance') {
               var radius = Math.max(8, Math.min(32, (m.score || 10) * 0.75 + 8));
@@ -648,13 +721,9 @@ Lat: 37.89, Lng: -4.78</title></polygon>
                 opacity: 1,
                 fillOpacity: 0.85
               }).addTo(leafletMapInstance);
-              circle.bindPopup(
-                '<strong>Rank #' + m.rank + ': ' + m.name + '</strong><br>' +
-                'Probability: ' + m.score + '%<br>' +
-                'Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4)
-              );
+              circle.bindPopup(popupHtml);
               if (m.rank === 1) circle.openPopup();
-              leafletMarkerLayers.push(circle);
+              leafletOverlays.push(circle);
             } else {
               var pMarker = L.circleMarker(latLng, {
                 radius: 6,
@@ -664,18 +733,18 @@ Lat: 37.89, Lng: -4.78</title></polygon>
                 opacity: 1,
                 fillOpacity: 0.85
               }).addTo(leafletMapInstance);
-              pMarker.bindPopup('<strong>' + m.name + '</strong><br>Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4));
-              leafletMarkerLayers.push(pMarker);
+              pMarker.bindPopup(popupHtml);
+              leafletOverlays.push(pMarker);
 
-              if (rank1) {
-                var curve = createCurvePoints(rank1.lat, rank1.lng, m.lat, m.lng);
+              if (rank1Marker) {
+                var curve = createCurvePoints(rank1Marker.lat, rank1Marker.lng, m.lat, m.lng);
                 var arc = L.polyline(curve, {
                   color: '#1e88e5',
                   weight: 2,
                   dashArray: '5, 5',
                   opacity: 0.65
                 }).addTo(leafletMapInstance);
-                leafletArcLayers.push(arc);
+                leafletOverlays.push(arc);
               }
             }
           });
@@ -687,19 +756,16 @@ Lat: 37.89, Lng: -4.78</title></polygon>
 
         function initLeafletMap() {
           var mapDiv = document.getElementById('map');
-          if (typeof L === 'undefined') {
-            mapDiv.style.display = 'none';
-            var fallback = document.getElementById('svgMapFallback');
-            if (fallback) fallback.style.display = 'block';
+          if (!mapDiv || typeof L === 'undefined') {
+            showSvgMapFallback();
             return;
           }
 
           try {
             leafletMapInstance = L.map('map').setView([38.5, 18.0], 5);
-            var isDark = document.body.classList.contains('dark-theme');
-            var tileUrl = getTileUrl(isDark);
+            var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
 
-            leafletTileLayer = L.tileLayer(tileUrl, {
+            leafletTileLayer = L.tileLayer(getTileUrl(isDark), {
               attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, USGS',
               maxZoom: 18
             }).addTo(leafletMapInstance);
@@ -711,46 +777,39 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             renderLeafletMarkersAndArcs();
           } catch (err) {
             console.warn('Leaflet initialization failed, falling back to SVG vector map:', err);
-            mapDiv.style.display = 'none';
-            var fallback = document.getElementById('svgMapFallback');
-            if (fallback) fallback.style.display = 'block';
+            showSvgMapFallback();
           }
         }
 
-        window.setEpochFilter = function(minYr, maxYr, label) {
-          window.currentEpochMin = minYr;
-          window.currentEpochMax = maxYr;
+        var renderActiveMap = renderLeafletMarkersAndArcs;
+
+        window.updateMapTheme = function(isDark) {
+          if (leafletTileLayer) {
+            leafletTileLayer.setUrl(getTileUrl(isDark));
+          }
+        };
+
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', initLeafletMap);
+        } else {
+          initLeafletMap();
+        }
+
+        window.setEpochFilter = function(btn, minYr, maxYr, label) {
+          currentEpochMin = minYr;
+          currentEpochMax = maxYr;
           var disp = document.getElementById('epochFilterDisplay');
           if (disp) disp.textContent = label;
 
-          document.querySelectorAll('.epoch-chip').forEach(function(btn) {
-            btn.classList.remove('active');
+          document.querySelectorAll('.epoch-chip').forEach(function(b) {
+            b.classList.remove('active');
           });
-          if (event && event.currentTarget) {
-            event.currentTarget.classList.add('active');
+          if (btn && btn.classList) {
+            btn.classList.add('active');
           }
 
-          renderLeafletMarkersAndArcs();
+          renderActiveMap();
         };
-
-        window.updateMapTheme = function(isDark) {
-          if (leafletMapInstance && leafletTileLayer) {
-            leafletMapInstance.removeLayer(leafletTileLayer);
-            var tileUrl = getTileUrl(isDark);
-            leafletTileLayer = L.tileLayer(tileUrl, {
-              attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, USGS',
-              maxZoom: 18
-            }).addTo(leafletMapInstance);
-          }
-        };
-
-        if (!hasGmapsKey) {
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', initLeafletMap);
-          } else {
-            initLeafletMap();
-          }
-        }
       })();
     </script>
   </section>
@@ -915,15 +974,21 @@ Lat: 37.89, Lng: -4.78</title></polygon>
 
     <script>
       (function() {
-        var data = [{"year": -795, "label": "795 BCE", "prob": 0.001}, {"year": -785, "label": "785 BCE", "prob": 0.001}, {"year": -775, "label": "775 BCE", "prob": 0.001}, {"year": -765, "label": "765 BCE", "prob": 0.001}, {"year": -755, "label": "755 BCE", "prob": 0.001}, {"year": -745, "label": "745 BCE", "prob": 0.001}, {"year": -735, "label": "735 BCE", "prob": 0.001}, {"year": -725, "label": "725 BCE", "prob": 0.002}, {"year": -715, "label": "715 BCE", "prob": 0.001}, {"year": -705, "label": "705 BCE", "prob": 0.002}, {"year": -695, "label": "695 BCE", "prob": 0.001}, {"year": -685, "label": "685 BCE", "prob": 0.001}, {"year": -675, "label": "675 BCE", "prob": 0.001}, {"year": -665, "label": "665 BCE", "prob": 0.002}, {"year": -655, "label": "655 BCE", "prob": 0.001}, {"year": -645, "label": "645 BCE", "prob": 0.002}, {"year": -635, "label": "635 BCE", "prob": 0.002}, {"year": -625, "label": "625 BCE", "prob": 0.002}, {"year": -615, "label": "615 BCE", "prob": 0.002}, {"year": -605, "label": "605 BCE", "prob": 0.002}, {"year": -595, "label": "595 BCE", "prob": 0.001}, {"year": -585, "label": "585 BCE", "prob": 0.001}, {"year": -575, "label": "575 BCE", "prob": 0.001}, {"year": -565, "label": "565 BCE", "prob": 0.001}, {"year": -555, "label": "555 BCE", "prob": 0.002}, {"year": -545, "label": "545 BCE", "prob": 0.002}, {"year": -535, "label": "535 BCE", "prob": 0.001}, {"year": -525, "label": "525 BCE", "prob": 0.002}, {"year": -515, "label": "515 BCE", "prob": 0.001}, {"year": -505, "label": "505 BCE", "prob": 0.001}, {"year": -495, "label": "495 BCE", "prob": 0.002}, {"year": -485, "label": "485 BCE", "prob": 0.001}, {"year": -475, "label": "475 BCE", "prob": 0.001}, {"year": -465, "label": "465 BCE", "prob": 0.001}, {"year": -455, "label": "455 BCE", "prob": 0.002}, {"year": -445, "label": "445 BCE", "prob": 0.001}, {"year": -435, "label": "435 BCE", "prob": 0.001}, {"year": -425, "label": "425 BCE", "prob": 0.001}, {"year": -415, "label": "415 BCE", "prob": 0.002}, {"year": -405, "label": "405 BCE", "prob": 0.001}, {"year": -395, "label": "395 BCE", "prob": 0.002}, {"year": -385, "label": "385 BCE", "prob": 0.002}, {"year": -375, "label": "375 BCE", "prob": 0.001}, {"year": -365, "label": "365 BCE", "prob": 0.001}, {"year": -355, "label": "355 BCE", "prob": 0.001}, {"year": -345, "label": "345 BCE", "prob": 0.002}, {"year": -335, "label": "335 BCE", "prob": 0.002}, {"year": -325, "label": "325 BCE", "prob": 0.001}, {"year": -315, "label": "315 BCE", "prob": 0.002}, {"year": -305, "label": "305 BCE", "prob": 0.002}, {"year": -295, "label": "295 BCE", "prob": 0.001}, {"year": -285, "label": "285 BCE", "prob": 0.001}, {"year": -275, "label": "275 BCE", "prob": 0.001}, {"year": -265, "label": "265 BCE", "prob": 0.002}, {"year": -255, "label": "255 BCE", "prob": 0.001}, {"year": -245, "label": "245 BCE", "prob": 0.002}, {"year": -235, "label": "235 BCE", "prob": 0.001}, {"year": -225, "label": "225 BCE", "prob": 0.001}, {"year": -215, "label": "215 BCE", "prob": 0.002}, {"year": -205, "label": "205 BCE", "prob": 0.001}, {"year": -195, "label": "195 BCE", "prob": 0.001}, {"year": -185, "label": "185 BCE", "prob": 0.002}, {"year": -175, "label": "175 BCE", "prob": 0.001}, {"year": -165, "label": "165 BCE", "prob": 0.002}, {"year": -155, "label": "155 BCE", "prob": 0.002}, {"year": -145, "label": "145 BCE", "prob": 0.001}, {"year": -135, "label": "135 BCE", "prob": 0.001}, {"year": -125, "label": "125 BCE", "prob": 0.001}, {"year": -115, "label": "115 BCE", "prob": 0.002}, {"year": -105, "label": "105 BCE", "prob": 0.002}, {"year": -95, "label": "95 BCE", "prob": 0.001}, {"year": -85, "label": "85 BCE", "prob": 0.002}, {"year": -75, "label": "75 BCE", "prob": 0.002}, {"year": -65, "label": "65 BCE", "prob": 0.002}, {"year": -55, "label": "55 BCE", "prob": 0.001}, {"year": -45, "label": "45 BCE", "prob": 0.001}, {"year": -35, "label": "35 BCE", "prob": 0.002}, {"year": -25, "label": "25 BCE", "prob": 0.002}, {"year": -15, "label": "15 BCE", "prob": 0.003}, {"year": -5, "label": "5 BCE", "prob": 0.005}, {"year": 5, "label": "5 CE", "prob": 0.009}, {"year": 15, "label": "15 CE", "prob": 0.016}, {"year": 25, "label": "25 CE", "prob": 0.027}, {"year": 35, "label": "35 CE", "prob": 0.045}, {"year": 45, "label": "45 CE", "prob": 0.074}, {"year": 55, "label": "55 CE", "prob": 0.12}, {"year": 65, "label": "65 CE", "prob": 0.19}, {"year": 75, "label": "75 CE", "prob": 0.292}, {"year": 85, "label": "85 CE", "prob": 0.438}, {"year": 95, "label": "95 CE", "prob": 0.636}, {"year": 105, "label": "105 CE", "prob": 0.899}, {"year": 115, "label": "115 CE", "prob": 1.237}, {"year": 125, "label": "125 CE", "prob": 1.656}, {"year": 135, "label": "135 CE", "prob": 2.155}, {"year": 145, "label": "145 CE", "prob": 2.729}, {"year": 155, "label": "155 CE", "prob": 3.361}, {"year": 165, "label": "165 CE", "prob": 4.026}, {"year": 175, "label": "175 CE", "prob": 4.691}, {"year": 185, "label": "185 CE", "prob": 5.314}, {"year": 195, "label": "195 CE", "prob": 5.856}, {"year": 205, "label": "205 CE", "prob": 6.278}, {"year": 215, "label": "215 CE", "prob": 6.545}, {"year": 225, "label": "225 CE", "prob": 6.636}, {"year": 235, "label": "235 CE", "prob": 6.545}, {"year": 245, "label": "245 CE", "prob": 6.277}, {"year": 255, "label": "255 CE", "prob": 5.857}, {"year": 265, "label": "265 CE", "prob": 5.315}, {"year": 275, "label": "275 CE", "prob": 4.691}, {"year": 285, "label": "285 CE", "prob": 4.025}, {"year": 295, "label": "295 CE", "prob": 3.361}, {"year": 305, "label": "305 CE", "prob": 2.729}, {"year": 315, "label": "315 CE", "prob": 2.156}, {"year": 325, "label": "325 CE", "prob": 1.655}, {"year": 335, "label": "335 CE", "prob": 1.238}, {"year": 345, "label": "345 CE", "prob": 0.9}, {"year": 355, "label": "355 CE", "prob": 0.636}, {"year": 365, "label": "365 CE", "prob": 0.437}, {"year": 375, "label": "375 CE", "prob": 0.293}, {"year": 385, "label": "385 CE", "prob": 0.191}, {"year": 395, "label": "395 CE", "prob": 0.121}, {"year": 405, "label": "405 CE", "prob": 0.074}, {"year": 415, "label": "415 CE", "prob": 0.045}, {"year": 425, "label": "425 CE", "prob": 0.027}, {"year": 435, "label": "435 CE", "prob": 0.016}, {"year": 445, "label": "445 CE", "prob": 0.009}, {"year": 455, "label": "455 CE", "prob": 0.005}, {"year": 465, "label": "465 CE", "prob": 0.003}, {"year": 475, "label": "475 CE", "prob": 0.003}, {"year": 485, "label": "485 CE", "prob": 0.002}, {"year": 495, "label": "495 CE", "prob": 0.002}, {"year": 505, "label": "505 CE", "prob": 0.001}, {"year": 515, "label": "515 CE", "prob": 0.001}, {"year": 525, "label": "525 CE", "prob": 0.001}, {"year": 535, "label": "535 CE", "prob": 0.002}, {"year": 545, "label": "545 CE", "prob": 0.002}, {"year": 555, "label": "555 CE", "prob": 0.002}, {"year": 565, "label": "565 CE", "prob": 0.002}, {"year": 575, "label": "575 CE", "prob": 0.002}, {"year": 585, "label": "585 CE", "prob": 0.001}, {"year": 595, "label": "595 CE", "prob": 0.001}, {"year": 605, "label": "605 CE", "prob": 0.001}, {"year": 615, "label": "615 CE", "prob": 0.002}, {"year": 625, "label": "625 CE", "prob": 0.002}, {"year": 635, "label": "635 CE", "prob": 0.001}, {"year": 645, "label": "645 CE", "prob": 0.001}, {"year": 655, "label": "655 CE", "prob": 0.002}, {"year": 665, "label": "665 CE", "prob": 0.001}, {"year": 675, "label": "675 CE", "prob": 0.002}, {"year": 685, "label": "685 CE", "prob": 0.001}, {"year": 695, "label": "695 CE", "prob": 0.002}, {"year": 705, "label": "705 CE", "prob": 0.001}, {"year": 715, "label": "715 CE", "prob": 0.001}, {"year": 725, "label": "725 CE", "prob": 0.001}, {"year": 735, "label": "735 CE", "prob": 0.001}, {"year": 745, "label": "745 CE", "prob": 0.002}, {"year": 755, "label": "755 CE", "prob": 0.002}, {"year": 765, "label": "765 CE", "prob": 0.002}, {"year": 775, "label": "775 CE", "prob": 0.001}, {"year": 785, "label": "785 CE", "prob": 0.001}, {"year": 795, "label": "795 CE", "prob": 0.001}];
+        var probs = [0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.002, 0.001, 0.002, 0.001, 0.001, 0.001, 0.002, 0.001, 0.002, 0.002, 0.002, 0.002, 0.002, 0.001, 0.001, 0.001, 0.001, 0.002, 0.002, 0.001, 0.002, 0.001, 0.001, 0.002, 0.001, 0.001, 0.001, 0.002, 0.001, 0.001, 0.001, 0.002, 0.001, 0.002, 0.002, 0.001, 0.001, 0.001, 0.002, 0.002, 0.001, 0.002, 0.002, 0.001, 0.001, 0.001, 0.002, 0.001, 0.002, 0.001, 0.001, 0.002, 0.001, 0.001, 0.002, 0.001, 0.002, 0.002, 0.001, 0.001, 0.001, 0.002, 0.002, 0.001, 0.002, 0.002, 0.002, 0.001, 0.001, 0.002, 0.002, 0.003, 0.005, 0.009, 0.016, 0.027, 0.045, 0.074, 0.12, 0.19, 0.292, 0.438, 0.636, 0.899, 1.237, 1.656, 2.155, 2.729, 3.361, 4.026, 4.691, 5.314, 5.856, 6.278, 6.545, 6.636, 6.545, 6.277, 5.857, 5.315, 4.691, 4.025, 3.361, 2.729, 2.156, 1.655, 1.238, 0.9, 0.636, 0.437, 0.293, 0.191, 0.121, 0.074, 0.045, 0.027, 0.016, 0.009, 0.005, 0.003, 0.003, 0.002, 0.002, 0.001, 0.001, 0.001, 0.002, 0.002, 0.002, 0.002, 0.002, 0.001, 0.001, 0.001, 0.002, 0.002, 0.001, 0.001, 0.002, 0.001, 0.002, 0.001, 0.002, 0.001, 0.001, 0.001, 0.001, 0.002, 0.002, 0.002, 0.001, 0.001, 0.001];
+        var epochBands = [{"start": -800, "end": -500, "dark": "rgba(255, 255, 255, 0.03)", "light": "rgba(238, 238, 238, 0.6)"}, {"start": -500, "end": -323, "dark": "rgba(30, 136, 229, 0.08)", "light": "rgba(227, 242, 253, 0.6)"}, {"start": -323, "end": -31, "dark": "rgba(67, 160, 71, 0.08)", "light": "rgba(232, 245, 233, 0.6)"}, {"start": -31, "end": 284, "dark": "rgba(251, 140, 0, 0.08)", "light": "rgba(255, 243, 224, 0.6)"}, {"start": 284, "end": 476, "dark": "rgba(229, 57, 53, 0.08)", "light": "rgba(252, 228, 236, 0.6)"}, {"start": 476, "end": 800, "dark": "rgba(142, 36, 170, 0.08)", "light": "rgba(243, 229, 245, 0.6)"}];
         var topYear = 225;
         var avgYear = 225;
+
+        function formatYear(yr) {
+          if (yr < 0) return Math.abs(yr) + ' BCE';
+          return (yr === 0 ? '1' : yr) + ' CE';
+        }
 
         function drawTimeline() {
           var canvas = document.getElementById('chronoCanvas');
           if (!canvas) return;
           var ctx = canvas.getContext('2d');
-          var isDark = document.body.classList.contains('dark-theme');
+          var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
           var w = canvas.width;
           var h = canvas.height;
           var padding = { top: 30, right: 30, bottom: 40, left: 50 };
@@ -937,27 +1002,18 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             return padding.left + ((y - minYear) / (maxYear - minYear)) * chartW;
           }
 
-          var epochs = [
-            { start: -800, end: -500, color: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(238, 238, 238, 0.6)' },
-            { start: -500, end: -323, color: isDark ? 'rgba(30, 136, 229, 0.08)' : 'rgba(227, 242, 253, 0.6)' },
-            { start: -323, end: -31,  color: isDark ? 'rgba(67, 160, 71, 0.08)' : 'rgba(232, 245, 233, 0.6)' },
-            { start: -31,  end: 284,  color: isDark ? 'rgba(251, 140, 0, 0.08)' : 'rgba(255, 243, 224, 0.6)' },
-            { start: 284,  end: 476,  color: isDark ? 'rgba(229, 57, 53, 0.08)' : 'rgba(252, 228, 236, 0.6)' },
-            { start: 476,  end: 800,  color: isDark ? 'rgba(142, 36, 170, 0.08)' : 'rgba(243, 229, 245, 0.6)' }
-          ];
-          epochs.forEach(function(ep) {
+          epochBands.forEach(function(ep) {
             var x1 = xForYear(ep.start);
             var x2 = xForYear(ep.end);
-            ctx.fillStyle = ep.color;
+            ctx.fillStyle = isDark ? ep.dark : ep.light;
             ctx.fillRect(x1, padding.top, x2 - x1, chartH);
           });
 
           var maxProb = 0;
-          data.forEach(function(d) { if (d.prob > maxProb) maxProb = d.prob; });
+          probs.forEach(function(p) { if (p > maxProb) maxProb = p; });
           if (maxProb === 0) maxProb = 1.0;
           maxProb = maxProb * 1.15;
 
-          // Grid lines
           ctx.strokeStyle = isDark ? '#333333' : '#e0e0e0';
           ctx.lineWidth = 1;
           for (var p = 0; p <= 4; p++) {
@@ -973,18 +1029,16 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             ctx.fillText(((p / 4) * maxProb).toFixed(1) + '%', padding.left - 8, yPos + 4);
           }
 
-          // Bars
-          var barW = chartW / (data.length || 1);
-          data.forEach(function(d, i) {
+          var barW = chartW / (probs.length || 1);
+          probs.forEach(function(prob, i) {
             var x = padding.left + i * barW;
-            var barHeight = (d.prob / maxProb) * chartH;
+            var barHeight = (prob / maxProb) * chartH;
             var y = padding.top + chartH - barHeight;
 
             ctx.fillStyle = isDark ? '#ffa726' : '#fb8c00';
             ctx.fillRect(x + 0.5, y, Math.max(1, barW - 1), barHeight);
           });
 
-          // Top Year Marker (Blue)
           var topX = xForYear(topYear);
           ctx.strokeStyle = isDark ? '#64b5f6' : '#1976d2';
           ctx.lineWidth = 2.5;
@@ -996,9 +1050,8 @@ Lat: 37.89, Lng: -4.78</title></polygon>
           ctx.fillStyle = isDark ? '#64b5f6' : '#1976d2';
           ctx.font = 'bold 11px sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText('Top: ' + (topYear < 0 ? Math.abs(topYear) + ' BCE' : topYear + ' CE'), topX, padding.top - 15);
+          ctx.fillText('Top: ' + formatYear(topYear), topX, padding.top - 15);
 
-          // Avg Year Marker (Red)
           var avgX = xForYear(avgYear);
           ctx.strokeStyle = isDark ? '#ef5350' : '#d32f2f';
           ctx.lineWidth = 2.5;
@@ -1010,16 +1063,13 @@ Lat: 37.89, Lng: -4.78</title></polygon>
           ctx.setLineDash([]);
 
           ctx.fillStyle = isDark ? '#ef5350' : '#d32f2f';
-          ctx.fillText('Mean: ' + (avgYear < 0 ? Math.abs(avgYear) + ' BCE' : avgYear + ' CE'), avgX, padding.top + 15);
+          ctx.fillText('Mean: ' + formatYear(avgYear), avgX, padding.top + 15);
 
-          // X Axis labels
           ctx.fillStyle = isDark ? '#aaaaaa' : '#616161';
           ctx.font = '11px sans-serif';
           ctx.textAlign = 'center';
           for (var yr = -800; yr <= 800; yr += 200) {
-            var lx = xForYear(yr);
-            var lbl = yr < 0 ? Math.abs(yr) + ' BCE' : (yr === 0 ? '1 CE' : yr + ' CE');
-            ctx.fillText(lbl, lx, h - padding.bottom + 20);
+            ctx.fillText(formatYear(yr), xForYear(yr), h - padding.bottom + 20);
           }
         }
 
@@ -1063,67 +1113,67 @@ Lat: 37.89, Lng: -4.78</title></polygon>
           </thead>
           <tbody>
             <tr>
-              <td colspan="2" class="header header-input">Input Query:</td>
+              <td colspan="2" class="header-input">Input Query:</td>
               <td class="mono-text" colspan="2">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-missing">?</span><span class="pred-missing">?</span><span class="pred-missing">?</span><span class="pred-missing">?</span><span class="pred-missing">?</span><span class="pred-missing">?</span><span class="pred-missing">?</span><span class="pred-missing">?</span><span class="pred-missing">?</span><span class="pred-missing">?</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
             </tr>
             
       <tr>
-        <td class="header header-rank">Hypothesis 1</td>
-        <td class="header header-score">24.04%</td>
+        <td class="header-rank">Hypothesis 1</td>
+        <td class="header-score">24.04%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">t</span><span class="pred-restored">e</span><span class="pred-restored">m</span><span class="pred-restored">p</span><span class="pred-restored">l</span><span class="pred-restored">u</span><span class="pred-restored">m</span><span class="pred-restored">&nbsp;</span><span class="pred-restored">m</span><span class="pred-restored">a</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-entity" title="Onomastic Entity: Proper Name (Martis)">Proper Name (Martis)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 2</td>
-        <td class="header header-score">18.72%</td>
+        <td class="header-rank">Hypothesis 2</td>
+        <td class="header-score">18.72%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">b</span><span class="pred-restored">a</span><span class="pred-restored">s</span><span class="pred-restored">i</span><span class="pred-restored">l</span><span class="pred-restored">i</span><span class="pred-restored">a</span><span class="pred-restored">&nbsp;</span><span class="pred-restored">d</span><span class="pred-restored">o</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 3</td>
-        <td class="header header-score">14.58%</td>
+        <td class="header-rank">Hypothesis 3</td>
+        <td class="header-score">14.58%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">a</span><span class="pred-restored">n</span><span class="pred-restored">t</span><span class="pred-restored">o</span><span class="pred-restored">n</span><span class="pred-restored">i</span><span class="pred-restored">n</span><span class="pred-restored">u</span><span class="pred-restored">s</span><span class="pred-restored">&nbsp;</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-entity" title="Onomastic Entity: Proper Name (Antoninus)">Proper Name (Antoninus)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 4</td>
-        <td class="header header-score">11.36%</td>
+        <td class="header-rank">Hypothesis 4</td>
+        <td class="header-score">11.36%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">c</span><span class="pred-restored">o</span><span class="pred-restored">n</span><span class="pred-restored">s</span><span class="pred-restored">u</span><span class="pred-restored">l</span><span class="pred-restored">&nbsp;</span><span class="pred-restored">r</span><span class="pred-restored">o</span><span class="pred-restored">m</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-formula" title="Roman Magistracy: Consul (Supreme Magistrate)">Consul (Supreme Magistrate)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 5</td>
-        <td class="header header-score">8.84%</td>
+        <td class="header-rank">Hypothesis 5</td>
+        <td class="header-score">8.84%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">i</span><span class="pred-restored">m</span><span class="pred-restored">p</span><span class="pred-restored">e</span><span class="pred-restored">r</span><span class="pred-restored">a</span><span class="pred-restored">t</span><span class="pred-restored">o</span><span class="pred-restored">r</span><span class="pred-restored">&nbsp;</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-entity" title="Imperial Title: Imperator (Supreme Commander)">Imperator (Supreme Commander)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 6</td>
-        <td class="header header-score">6.89%</td>
+        <td class="header-rank">Hypothesis 6</td>
+        <td class="header-score">6.89%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">f</span><span class="pred-restored">e</span><span class="pred-restored">l</span><span class="pred-restored">i</span><span class="pred-restored">c</span><span class="pred-restored">i</span><span class="pred-restored">t</span><span class="pred-restored">e</span><span class="pred-restored">r</span><span class="pred-restored">&nbsp;</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 7</td>
-        <td class="header header-score">5.36%</td>
+        <td class="header-rank">Hypothesis 7</td>
+        <td class="header-score">5.36%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">m</span><span class="pred-restored">o</span><span class="pred-restored">n</span><span class="pred-restored">u</span><span class="pred-restored">m</span><span class="pred-restored">e</span><span class="pred-restored">n</span><span class="pred-restored">t</span><span class="pred-restored">u</span><span class="pred-restored">m</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 8</td>
-        <td class="header header-score">4.18%</td>
+        <td class="header-rank">Hypothesis 8</td>
+        <td class="header-score">4.18%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">d</span><span class="pred-restored">e</span><span class="pred-restored">a</span><span class="pred-restored">e</span><span class="pred-restored">&nbsp;</span><span class="pred-restored">d</span><span class="pred-restored">i</span><span class="pred-restored">a</span><span class="pred-restored">n</span><span class="pred-restored">a</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 9</td>
-        <td class="header header-score">3.25%</td>
+        <td class="header-rank">Hypothesis 9</td>
+        <td class="header-score">3.25%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">s</span><span class="pred-restored">e</span><span class="pred-restored">n</span><span class="pred-restored">a</span><span class="pred-restored">t</span><span class="pred-restored">u</span><span class="pred-restored">s</span><span class="pred-restored">&nbsp;</span><span class="pred-restored">p</span><span class="pred-restored">o</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-entity" title="Civic Institution: Senate (SPQR Formula)">Senate (SPQR Formula)</span> <span class="badge badge-entity" title="Onomastic Entity: Proper Name (Portis)">Proper Name (Portis)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
       <tr>
-        <td class="header header-rank">Hypothesis 10</td>
-        <td class="header header-score">2.53%</td>
+        <td class="header-rank">Hypothesis 10</td>
+        <td class="header-score">2.53%</td>
         <td class="mono-text">primurudem&nbsp;basilia&nbsp;donat&nbsp;in&nbsp;<span class="pred-restored">a</span><span class="pred-restored">u</span><span class="pred-restored">g</span><span class="pred-restored">u</span><span class="pred-restored">s</span><span class="pred-restored">t</span><span class="pred-restored">o</span><span class="pred-restored">&nbsp;</span><span class="pred-restored">s</span><span class="pred-restored">a</span>rtis&nbsp;votum&nbsp;solvit&nbsp;libens&nbsp;merito</td>
         <td class="entity-col"><span class="badge badge-entity" title="Imperial Dedication: To Augustus">To Augustus</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (Votum Solvit)">Votive Inscription (Votum Solvit)</span> <span class="badge badge-formula" title="Votive Formula: Votive Inscription (V.S.L.M.)">Votive Inscription (V.S.L.M.)</span> <span class="badge badge-formula" title="Votive Formula: Gladly (Libens Merito)">Gladly (Libens Merito)</span> <span class="badge badge-formula" title="Votive Formula: Deservedly (Merito)">Deservedly (Merito)</span> </td>
       </tr>
@@ -1145,53 +1195,53 @@ Lat: 37.89, Lng: -4.78</title></polygon>
           </thead>
           <tbody>
       <tr>
-        <td class="header header-rank">Step 1</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 1</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.05)">p</span><span style="background:rgba(156,39,176,0.04)">r</span><span style="background:rgba(156,39,176,0.52)">i</span><span style="background:rgba(156,39,176,0.12)">m</span><span style="background:rgba(156,39,176,0.22)">u</span><span style="background:rgba(156,39,176,0.13)">r</span><span style="background:rgba(156,39,176,0.19)">u</span><span style="background:rgba(156,39,176,0.03)">d</span><span style="background:rgba(156,39,176,0.04)">e</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.04)">&nbsp;</span><span style="background:rgba(156,39,176,0.16)">b</span><span style="background:rgba(156,39,176,0.48)">a</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.81)">i</span><span style="background:rgba(156,39,176,0.03)">l</span><span style="background:rgba(156,39,176,0.10)">i</span><span style="background:rgba(156,39,176,0.03)">a</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">d</span><span style="background:rgba(156,39,176,0.85)">o</span><span style="background:rgba(156,39,176,0.24)">n</span><span style="background:rgba(156,39,176,0.85)">a</span><span style="background:rgba(156,39,176,0.49)">t</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.06)">&nbsp;</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.50)">?</span><span style="background:rgba(156,39,176,0.24)">?</span><span style="background:rgba(156,39,176,0.03)">?</span><span style="background:rgba(156,39,176,0.85)">?</span><span style="background:rgba(156,39,176,0.06)">?</span><span style="background:rgba(156,39,176,0.03)">?</span><span style="background:rgba(156,39,176,0.85)">?</span><span style="background:rgba(156,39,176,0.14)">?</span><span style="background:rgba(156,39,176,0.18)">?</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.85)">t</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.04)">s</span><span style="background:rgba(156,39,176,0.08)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">v</span><span style="background:rgba(156,39,176,0.04)">o</span><span style="background:rgba(156,39,176,0.44)">t</span><span style="background:rgba(156,39,176,0.40)">u</span><span style="background:rgba(156,39,176,0.05)">m</span><span style="background:rgba(156,39,176,0.15)">&nbsp;</span><span style="background:rgba(156,39,176,0.11)">s</span><span style="background:rgba(156,39,176,0.25)">o</span><span style="background:rgba(156,39,176,0.85)">l</span><span style="background:rgba(156,39,176,0.09)">v</span><span style="background:rgba(156,39,176,0.36)">i</span><span style="background:rgba(156,39,176,0.85)">t</span><span style="background:rgba(156,39,176,0.11)">&nbsp;</span><span style="background:rgba(156,39,176,0.04)">l</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.28)">b</span><span style="background:rgba(156,39,176,0.18)">e</span><span style="background:rgba(156,39,176,0.32)">n</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.04)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.03)">e</span><span style="background:rgba(156,39,176,0.06)">r</span><span style="background:rgba(156,39,176,0.37)">i</span><span style="background:rgba(156,39,176,0.16)">t</span><span style="background:rgba(156,39,176,0.38)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 2</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 2</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.34)">p</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.17)">m</span><span style="background:rgba(156,39,176,0.85)">u</span><span style="background:rgba(156,39,176,0.25)">r</span><span style="background:rgba(156,39,176,0.03)">u</span><span style="background:rgba(156,39,176,0.20)">d</span><span style="background:rgba(156,39,176,0.85)">e</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.04)">&nbsp;</span><span style="background:rgba(156,39,176,0.06)">b</span><span style="background:rgba(156,39,176,0.13)">a</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.03)">l</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.09)">a</span><span style="background:rgba(156,39,176,0.16)">&nbsp;</span><span style="background:rgba(156,39,176,0.14)">d</span><span style="background:rgba(156,39,176,0.03)">o</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.03)">a</span><span style="background:rgba(156,39,176,0.04)">t</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.08)">i</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.09)">&nbsp;</span><span style="background:rgba(156,39,176,0.21)">t</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.05)">?</span><span style="background:rgba(156,39,176,0.15)">?</span><span style="background:rgba(156,39,176,0.24)">?</span><span style="background:rgba(156,39,176,0.85)">?</span><span style="background:rgba(156,39,176,0.05)">?</span><span style="background:rgba(156,39,176,0.04)">?</span><span style="background:rgba(156,39,176,0.85)">?</span><span style="background:rgba(156,39,176,0.04)">?</span><span style="background:rgba(156,39,176,0.12)">r</span><span style="background:rgba(156,39,176,0.85)">t</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.32)">s</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">v</span><span style="background:rgba(156,39,176,0.03)">o</span><span style="background:rgba(156,39,176,0.81)">t</span><span style="background:rgba(156,39,176,0.04)">u</span><span style="background:rgba(156,39,176,0.82)">m</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.43)">s</span><span style="background:rgba(156,39,176,0.50)">o</span><span style="background:rgba(156,39,176,0.58)">l</span><span style="background:rgba(156,39,176,0.03)">v</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.84)">t</span><span style="background:rgba(156,39,176,0.29)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">l</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.03)">b</span><span style="background:rgba(156,39,176,0.07)">e</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.04)">&nbsp;</span><span style="background:rgba(156,39,176,0.21)">m</span><span style="background:rgba(156,39,176,0.21)">e</span><span style="background:rgba(156,39,176,0.09)">r</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.04)">t</span><span style="background:rgba(156,39,176,0.04)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 3</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 3</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.85)">p</span><span style="background:rgba(156,39,176,0.85)">r</span><span style="background:rgba(156,39,176,0.39)">i</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.47)">u</span><span style="background:rgba(156,39,176,0.04)">r</span><span style="background:rgba(156,39,176,0.07)">u</span><span style="background:rgba(156,39,176,0.09)">d</span><span style="background:rgba(156,39,176,0.85)">e</span><span style="background:rgba(156,39,176,0.64)">m</span><span style="background:rgba(156,39,176,0.11)">&nbsp;</span><span style="background:rgba(156,39,176,0.04)">b</span><span style="background:rgba(156,39,176,0.44)">a</span><span style="background:rgba(156,39,176,0.06)">s</span><span style="background:rgba(156,39,176,0.33)">i</span><span style="background:rgba(156,39,176,0.03)">l</span><span style="background:rgba(156,39,176,0.22)">i</span><span style="background:rgba(156,39,176,0.03)">a</span><span style="background:rgba(156,39,176,0.15)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">d</span><span style="background:rgba(156,39,176,0.05)">o</span><span style="background:rgba(156,39,176,0.85)">n</span><span style="background:rgba(156,39,176,0.26)">a</span><span style="background:rgba(156,39,176,0.55)">t</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.18)">n</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.11)">t</span><span style="background:rgba(156,39,176,0.05)">e</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.07)">?</span><span style="background:rgba(156,39,176,0.33)">?</span><span style="background:rgba(156,39,176,0.85)">?</span><span style="background:rgba(156,39,176,0.32)">?</span><span style="background:rgba(156,39,176,0.03)">?</span><span style="background:rgba(156,39,176,0.85)">?</span><span style="background:rgba(156,39,176,0.04)">?</span><span style="background:rgba(156,39,176,0.39)">r</span><span style="background:rgba(156,39,176,0.08)">t</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.10)">s</span><span style="background:rgba(156,39,176,0.26)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">v</span><span style="background:rgba(156,39,176,0.22)">o</span><span style="background:rgba(156,39,176,0.04)">t</span><span style="background:rgba(156,39,176,0.35)">u</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.19)">&nbsp;</span><span style="background:rgba(156,39,176,0.78)">s</span><span style="background:rgba(156,39,176,0.85)">o</span><span style="background:rgba(156,39,176,0.46)">l</span><span style="background:rgba(156,39,176,0.03)">v</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">l</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.03)">b</span><span style="background:rgba(156,39,176,0.34)">e</span><span style="background:rgba(156,39,176,0.09)">n</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.19)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.44)">e</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.16)">i</span><span style="background:rgba(156,39,176,0.05)">t</span><span style="background:rgba(156,39,176,0.06)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 4</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 4</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.05)">p</span><span style="background:rgba(156,39,176,0.85)">r</span><span style="background:rgba(156,39,176,0.15)">i</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.85)">u</span><span style="background:rgba(156,39,176,0.08)">r</span><span style="background:rgba(156,39,176,0.19)">u</span><span style="background:rgba(156,39,176,0.85)">d</span><span style="background:rgba(156,39,176,0.38)">e</span><span style="background:rgba(156,39,176,0.33)">m</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.30)">b</span><span style="background:rgba(156,39,176,0.08)">a</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.25)">i</span><span style="background:rgba(156,39,176,0.09)">l</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.35)">a</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.13)">d</span><span style="background:rgba(156,39,176,0.04)">o</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.83)">a</span><span style="background:rgba(156,39,176,0.57)">t</span><span style="background:rgba(156,39,176,0.07)">&nbsp;</span><span style="background:rgba(156,39,176,0.07)">i</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.23)">t</span><span style="background:rgba(156,39,176,0.81)">e</span><span style="background:rgba(156,39,176,0.03)">m</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.58)">?</span><span style="background:rgba(156,39,176,0.10)">?</span><span style="background:rgba(156,39,176,0.04)">?</span><span style="background:rgba(156,39,176,0.37)">?</span><span style="background:rgba(156,39,176,0.05)">?</span><span style="background:rgba(156,39,176,0.07)">?</span><span style="background:rgba(156,39,176,0.19)">r</span><span style="background:rgba(156,39,176,0.13)">t</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.44)">v</span><span style="background:rgba(156,39,176,0.15)">o</span><span style="background:rgba(156,39,176,0.04)">t</span><span style="background:rgba(156,39,176,0.15)">u</span><span style="background:rgba(156,39,176,0.41)">m</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.43)">s</span><span style="background:rgba(156,39,176,0.85)">o</span><span style="background:rgba(156,39,176,0.09)">l</span><span style="background:rgba(156,39,176,0.03)">v</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.13)">&nbsp;</span><span style="background:rgba(156,39,176,0.06)">l</span><span style="background:rgba(156,39,176,0.06)">i</span><span style="background:rgba(156,39,176,0.29)">b</span><span style="background:rgba(156,39,176,0.03)">e</span><span style="background:rgba(156,39,176,0.85)">n</span><span style="background:rgba(156,39,176,0.09)">s</span><span style="background:rgba(156,39,176,0.08)">&nbsp;</span><span style="background:rgba(156,39,176,0.09)">m</span><span style="background:rgba(156,39,176,0.85)">e</span><span style="background:rgba(156,39,176,0.44)">r</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.03)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 5</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 5</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.45)">p</span><span style="background:rgba(156,39,176,0.42)">r</span><span style="background:rgba(156,39,176,0.05)">i</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.13)">u</span><span style="background:rgba(156,39,176,0.85)">r</span><span style="background:rgba(156,39,176,0.56)">u</span><span style="background:rgba(156,39,176,0.09)">d</span><span style="background:rgba(156,39,176,0.72)">e</span><span style="background:rgba(156,39,176,0.04)">m</span><span style="background:rgba(156,39,176,0.81)">&nbsp;</span><span style="background:rgba(156,39,176,0.06)">b</span><span style="background:rgba(156,39,176,0.85)">a</span><span style="background:rgba(156,39,176,0.09)">s</span><span style="background:rgba(156,39,176,0.65)">i</span><span style="background:rgba(156,39,176,0.05)">l</span><span style="background:rgba(156,39,176,0.17)">i</span><span style="background:rgba(156,39,176,0.05)">a</span><span style="background:rgba(156,39,176,0.53)">&nbsp;</span><span style="background:rgba(156,39,176,0.07)">d</span><span style="background:rgba(156,39,176,0.38)">o</span><span style="background:rgba(156,39,176,0.07)">n</span><span style="background:rgba(156,39,176,0.06)">a</span><span style="background:rgba(156,39,176,0.26)">t</span><span style="background:rgba(156,39,176,0.12)">&nbsp;</span><span style="background:rgba(156,39,176,0.11)">i</span><span style="background:rgba(156,39,176,0.71)">n</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.67)">e</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.10)">p</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.08)">?</span><span style="background:rgba(156,39,176,0.04)">?</span><span style="background:rgba(156,39,176,0.31)">?</span><span style="background:rgba(156,39,176,0.06)">?</span><span style="background:rgba(156,39,176,0.20)">?</span><span style="background:rgba(156,39,176,0.07)">r</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.85)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.73)">v</span><span style="background:rgba(156,39,176,0.11)">o</span><span style="background:rgba(156,39,176,0.85)">t</span><span style="background:rgba(156,39,176,0.04)">u</span><span style="background:rgba(156,39,176,0.06)">m</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.04)">s</span><span style="background:rgba(156,39,176,0.17)">o</span><span style="background:rgba(156,39,176,0.36)">l</span><span style="background:rgba(156,39,176,0.03)">v</span><span style="background:rgba(156,39,176,0.06)">i</span><span style="background:rgba(156,39,176,0.16)">t</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">l</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.85)">b</span><span style="background:rgba(156,39,176,0.20)">e</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.07)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.04)">e</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.76)">i</span><span style="background:rgba(156,39,176,0.04)">t</span><span style="background:rgba(156,39,176,0.39)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 6</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 6</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.03)">p</span><span style="background:rgba(156,39,176,0.04)">r</span><span style="background:rgba(156,39,176,0.13)">i</span><span style="background:rgba(156,39,176,0.71)">m</span><span style="background:rgba(156,39,176,0.16)">u</span><span style="background:rgba(156,39,176,0.85)">r</span><span style="background:rgba(156,39,176,0.03)">u</span><span style="background:rgba(156,39,176,0.69)">d</span><span style="background:rgba(156,39,176,0.16)">e</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.04)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">b</span><span style="background:rgba(156,39,176,0.03)">a</span><span style="background:rgba(156,39,176,0.12)">s</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.20)">l</span><span style="background:rgba(156,39,176,0.17)">i</span><span style="background:rgba(156,39,176,0.03)">a</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.04)">d</span><span style="background:rgba(156,39,176,0.41)">o</span><span style="background:rgba(156,39,176,0.09)">n</span><span style="background:rgba(156,39,176,0.04)">a</span><span style="background:rgba(156,39,176,0.04)">t</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.31)">i</span><span style="background:rgba(156,39,176,0.14)">n</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.07)">e</span><span style="background:rgba(156,39,176,0.11)">m</span><span style="background:rgba(156,39,176,0.03)">p</span><span style="background:rgba(156,39,176,0.03)">l</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.03)">?</span><span style="background:rgba(156,39,176,0.04)">?</span><span style="background:rgba(156,39,176,0.85)">?</span><span style="background:rgba(156,39,176,0.35)">?</span><span style="background:rgba(156,39,176,0.26)">r</span><span style="background:rgba(156,39,176,0.05)">t</span><span style="background:rgba(156,39,176,0.80)">i</span><span style="background:rgba(156,39,176,0.85)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">v</span><span style="background:rgba(156,39,176,0.85)">o</span><span style="background:rgba(156,39,176,0.06)">t</span><span style="background:rgba(156,39,176,0.85)">u</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.15)">s</span><span style="background:rgba(156,39,176,0.03)">o</span><span style="background:rgba(156,39,176,0.08)">l</span><span style="background:rgba(156,39,176,0.03)">v</span><span style="background:rgba(156,39,176,0.69)">i</span><span style="background:rgba(156,39,176,0.21)">t</span><span style="background:rgba(156,39,176,0.24)">&nbsp;</span><span style="background:rgba(156,39,176,0.04)">l</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.03)">b</span><span style="background:rgba(156,39,176,0.07)">e</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.35)">m</span><span style="background:rgba(156,39,176,0.85)">e</span><span style="background:rgba(156,39,176,0.30)">r</span><span style="background:rgba(156,39,176,0.04)">i</span><span style="background:rgba(156,39,176,0.09)">t</span><span style="background:rgba(156,39,176,0.85)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 7</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 7</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.11)">p</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.47)">m</span><span style="background:rgba(156,39,176,0.72)">u</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.03)">u</span><span style="background:rgba(156,39,176,0.08)">d</span><span style="background:rgba(156,39,176,0.05)">e</span><span style="background:rgba(156,39,176,0.25)">m</span><span style="background:rgba(156,39,176,0.46)">&nbsp;</span><span style="background:rgba(156,39,176,0.77)">b</span><span style="background:rgba(156,39,176,0.03)">a</span><span style="background:rgba(156,39,176,0.47)">s</span><span style="background:rgba(156,39,176,0.29)">i</span><span style="background:rgba(156,39,176,0.04)">l</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.03)">a</span><span style="background:rgba(156,39,176,0.04)">&nbsp;</span><span style="background:rgba(156,39,176,0.29)">d</span><span style="background:rgba(156,39,176,0.16)">o</span><span style="background:rgba(156,39,176,0.06)">n</span><span style="background:rgba(156,39,176,0.03)">a</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.32)">&nbsp;</span><span style="background:rgba(156,39,176,0.70)">i</span><span style="background:rgba(156,39,176,0.61)">n</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.05)">t</span><span style="background:rgba(156,39,176,0.09)">e</span><span style="background:rgba(156,39,176,0.49)">m</span><span style="background:rgba(156,39,176,0.21)">p</span><span style="background:rgba(156,39,176,0.22)">l</span><span style="background:rgba(156,39,176,0.82)">u</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.72)">?</span><span style="background:rgba(156,39,176,0.05)">?</span><span style="background:rgba(156,39,176,0.09)">?</span><span style="background:rgba(156,39,176,0.85)">r</span><span style="background:rgba(156,39,176,0.07)">t</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.23)">v</span><span style="background:rgba(156,39,176,0.85)">o</span><span style="background:rgba(156,39,176,0.52)">t</span><span style="background:rgba(156,39,176,0.04)">u</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.05)">s</span><span style="background:rgba(156,39,176,0.11)">o</span><span style="background:rgba(156,39,176,0.09)">l</span><span style="background:rgba(156,39,176,0.85)">v</span><span style="background:rgba(156,39,176,0.09)">i</span><span style="background:rgba(156,39,176,0.39)">t</span><span style="background:rgba(156,39,176,0.07)">&nbsp;</span><span style="background:rgba(156,39,176,0.81)">l</span><span style="background:rgba(156,39,176,0.17)">i</span><span style="background:rgba(156,39,176,0.43)">b</span><span style="background:rgba(156,39,176,0.37)">e</span><span style="background:rgba(156,39,176,0.85)">n</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.07)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.05)">e</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.31)">t</span><span style="background:rgba(156,39,176,0.18)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 8</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 8</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.08)">p</span><span style="background:rgba(156,39,176,0.12)">r</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.14)">m</span><span style="background:rgba(156,39,176,0.07)">u</span><span style="background:rgba(156,39,176,0.85)">r</span><span style="background:rgba(156,39,176,0.03)">u</span><span style="background:rgba(156,39,176,0.85)">d</span><span style="background:rgba(156,39,176,0.03)">e</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.57)">&nbsp;</span><span style="background:rgba(156,39,176,0.08)">b</span><span style="background:rgba(156,39,176,0.12)">a</span><span style="background:rgba(156,39,176,0.26)">s</span><span style="background:rgba(156,39,176,0.32)">i</span><span style="background:rgba(156,39,176,0.03)">l</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.85)">a</span><span style="background:rgba(156,39,176,0.36)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">d</span><span style="background:rgba(156,39,176,0.04)">o</span><span style="background:rgba(156,39,176,0.05)">n</span><span style="background:rgba(156,39,176,0.07)">a</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.61)">&nbsp;</span><span style="background:rgba(156,39,176,0.12)">i</span><span style="background:rgba(156,39,176,0.05)">n</span><span style="background:rgba(156,39,176,0.22)">&nbsp;</span><span style="background:rgba(156,39,176,0.63)">t</span><span style="background:rgba(156,39,176,0.03)">e</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.26)">p</span><span style="background:rgba(156,39,176,0.85)">l</span><span style="background:rgba(156,39,176,0.85)">u</span><span style="background:rgba(156,39,176,0.05)">m</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.03)">?</span><span style="background:rgba(156,39,176,0.04)">?</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.21)">i</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.59)">v</span><span style="background:rgba(156,39,176,0.12)">o</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.03)">u</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.18)">s</span><span style="background:rgba(156,39,176,0.72)">o</span><span style="background:rgba(156,39,176,0.28)">l</span><span style="background:rgba(156,39,176,0.14)">v</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.85)">t</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">l</span><span style="background:rgba(156,39,176,0.09)">i</span><span style="background:rgba(156,39,176,0.04)">b</span><span style="background:rgba(156,39,176,0.28)">e</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.77)">s</span><span style="background:rgba(156,39,176,0.60)">&nbsp;</span><span style="background:rgba(156,39,176,0.10)">m</span><span style="background:rgba(156,39,176,0.74)">e</span><span style="background:rgba(156,39,176,0.14)">r</span><span style="background:rgba(156,39,176,0.04)">i</span><span style="background:rgba(156,39,176,0.38)">t</span><span style="background:rgba(156,39,176,0.19)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 9</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 9</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.03)">p</span><span style="background:rgba(156,39,176,0.05)">r</span><span style="background:rgba(156,39,176,0.17)">i</span><span style="background:rgba(156,39,176,0.06)">m</span><span style="background:rgba(156,39,176,0.85)">u</span><span style="background:rgba(156,39,176,0.30)">r</span><span style="background:rgba(156,39,176,0.10)">u</span><span style="background:rgba(156,39,176,0.03)">d</span><span style="background:rgba(156,39,176,0.32)">e</span><span style="background:rgba(156,39,176,0.13)">m</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">b</span><span style="background:rgba(156,39,176,0.85)">a</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.10)">i</span><span style="background:rgba(156,39,176,0.07)">l</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.85)">a</span><span style="background:rgba(156,39,176,0.19)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">d</span><span style="background:rgba(156,39,176,0.18)">o</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.73)">a</span><span style="background:rgba(156,39,176,0.62)">t</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.79)">i</span><span style="background:rgba(156,39,176,0.52)">n</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.80)">t</span><span style="background:rgba(156,39,176,0.20)">e</span><span style="background:rgba(156,39,176,0.30)">m</span><span style="background:rgba(156,39,176,0.04)">p</span><span style="background:rgba(156,39,176,0.12)">l</span><span style="background:rgba(156,39,176,0.76)">u</span><span style="background:rgba(156,39,176,0.08)">m</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.05)">?</span><span style="background:rgba(156,39,176,0.04)">r</span><span style="background:rgba(156,39,176,0.05)">t</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">v</span><span style="background:rgba(156,39,176,0.03)">o</span><span style="background:rgba(156,39,176,0.85)">t</span><span style="background:rgba(156,39,176,0.36)">u</span><span style="background:rgba(156,39,176,0.16)">m</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.06)">s</span><span style="background:rgba(156,39,176,0.04)">o</span><span style="background:rgba(156,39,176,0.73)">l</span><span style="background:rgba(156,39,176,0.85)">v</span><span style="background:rgba(156,39,176,0.10)">i</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.85)">&nbsp;</span><span style="background:rgba(156,39,176,0.06)">l</span><span style="background:rgba(156,39,176,0.08)">i</span><span style="background:rgba(156,39,176,0.07)">b</span><span style="background:rgba(156,39,176,0.14)">e</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.04)">s</span><span style="background:rgba(156,39,176,0.06)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.13)">e</span><span style="background:rgba(156,39,176,0.63)">r</span><span style="background:rgba(156,39,176,0.04)">i</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.03)">o</span></td>
       </tr>
       <tr>
-        <td class="header header-rank">Step 10</td>
-        <td class="header header-score"><code>?</code></td>
+        <td class="header-rank">Step 10</td>
+        <td class="header-score"><code>?</code></td>
         <td class="mono-text"><span style="background:rgba(156,39,176,0.05)">p</span><span style="background:rgba(156,39,176,0.03)">r</span><span style="background:rgba(156,39,176,0.09)">i</span><span style="background:rgba(156,39,176,0.21)">m</span><span style="background:rgba(156,39,176,0.80)">u</span><span style="background:rgba(156,39,176,0.22)">r</span><span style="background:rgba(156,39,176,0.07)">u</span><span style="background:rgba(156,39,176,0.06)">d</span><span style="background:rgba(156,39,176,0.66)">e</span><span style="background:rgba(156,39,176,0.54)">m</span><span style="background:rgba(156,39,176,0.04)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">b</span><span style="background:rgba(156,39,176,0.14)">a</span><span style="background:rgba(156,39,176,0.04)">s</span><span style="background:rgba(156,39,176,0.13)">i</span><span style="background:rgba(156,39,176,0.03)">l</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.82)">a</span><span style="background:rgba(156,39,176,0.14)">&nbsp;</span><span style="background:rgba(156,39,176,0.03)">d</span><span style="background:rgba(156,39,176,0.05)">o</span><span style="background:rgba(156,39,176,0.57)">n</span><span style="background:rgba(156,39,176,0.26)">a</span><span style="background:rgba(156,39,176,0.18)">t</span><span style="background:rgba(156,39,176,0.07)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">i</span><span style="background:rgba(156,39,176,0.85)">n</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.80)">t</span><span style="background:rgba(156,39,176,0.43)">e</span><span style="background:rgba(156,39,176,0.05)">m</span><span style="background:rgba(156,39,176,0.75)">p</span><span style="background:rgba(156,39,176,0.43)">l</span><span style="background:rgba(156,39,176,0.35)">u</span><span style="background:rgba(156,39,176,0.03)">m</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.06)">m</span><span class="pred-step-active">?</span><span style="background:rgba(156,39,176,0.18)">r</span><span style="background:rgba(156,39,176,0.85)">t</span><span style="background:rgba(156,39,176,0.10)">i</span><span style="background:rgba(156,39,176,0.03)">s</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.49)">v</span><span style="background:rgba(156,39,176,0.03)">o</span><span style="background:rgba(156,39,176,0.03)">t</span><span style="background:rgba(156,39,176,0.03)">u</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.03)">&nbsp;</span><span style="background:rgba(156,39,176,0.21)">s</span><span style="background:rgba(156,39,176,0.03)">o</span><span style="background:rgba(156,39,176,0.80)">l</span><span style="background:rgba(156,39,176,0.03)">v</span><span style="background:rgba(156,39,176,0.06)">i</span><span style="background:rgba(156,39,176,0.37)">t</span><span style="background:rgba(156,39,176,0.09)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">l</span><span style="background:rgba(156,39,176,0.25)">i</span><span style="background:rgba(156,39,176,0.03)">b</span><span style="background:rgba(156,39,176,0.03)">e</span><span style="background:rgba(156,39,176,0.03)">n</span><span style="background:rgba(156,39,176,0.18)">s</span><span style="background:rgba(156,39,176,0.49)">&nbsp;</span><span style="background:rgba(156,39,176,0.85)">m</span><span style="background:rgba(156,39,176,0.24)">e</span><span style="background:rgba(156,39,176,0.18)">r</span><span style="background:rgba(156,39,176,0.03)">i</span><span style="background:rgba(156,39,176,0.77)">t</span><span style="background:rgba(156,39,176,0.44)">o</span></td>
       </tr></tbody>
         </table>
@@ -1209,7 +1259,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
       Nearest semantic and epigraphic neighbor inscriptions from the reference corpus. Highlighted terms indicate shared lexical tokens with the input query.
     </p>
     <div class="results-grid">
-        <div class="concordance-card" id="card-0">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>HD000012</strong></span>
             
@@ -1227,7 +1277,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-1">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>HD055268</strong></span>
             
@@ -1245,7 +1295,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-2">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>EDCS-04500120</strong></span>
             
@@ -1263,7 +1313,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-3">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>EDR102948</strong></span>
             
@@ -1281,7 +1331,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-4">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>HD018492</strong></span>
             
@@ -1299,7 +1349,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-5">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>HD029481</strong></span>
             
@@ -1317,7 +1367,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-6">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>EDCS-11200340</strong></span>
             
@@ -1335,7 +1385,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-7">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>HD049281</strong></span>
             
@@ -1353,7 +1403,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-8">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>EDR074819</strong></span>
             
@@ -1371,7 +1421,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
             </div>
           </div>
         </div>
-        <div class="concordance-card" id="card-9">
+        <div class="concordance-card">
           <div class="card-top">
             <span class="rec-id"><strong>HD031829</strong></span>
             
@@ -1435,10 +1485,10 @@ Lat: 37.89, Lng: -4.78</title></polygon>
       <button class="modal-close" onclick="closeExportModal()">&times;</button>
     </div>
     <div class="modal-tabs">
-      <button class="modal-tab-btn active" onclick="switchExportTab('epidoc')">TEI-EpiDoc XML</button>
-      <button class="modal-tab-btn" onclick="switchExportTab('latex')">LaTeX Apparatus</button>
-      <button class="modal-tab-btn" onclick="switchExportTab('bibtex')">BibTeX Citations</button>
-      <button class="modal-tab-btn" onclick="switchExportTab('json')">Inference JSON</button>
+      <button class="modal-tab-btn active" onclick="switchExportTab(this, 'epidoc')">TEI-EpiDoc XML</button>
+      <button class="modal-tab-btn" onclick="switchExportTab(this, 'latex')">LaTeX Apparatus</button>
+      <button class="modal-tab-btn" onclick="switchExportTab(this, 'bibtex')">BibTeX Citations</button>
+      <button class="modal-tab-btn" onclick="switchExportTab(this, 'json')">Inference JSON</button>
     </div>
     <div class="modal-body">
       <div id="tabContent-epidoc" class="tab-pane">
@@ -3144,32 +3194,95 @@ Lat: 37.89, Lng: -4.78</title></polygon>
 </div>
 
 <script>
-  var INFERENCE_DATA = {"attribution": {"input_text": "primurudem basilia donat in ??????????rtis votum solvit libens merito", "locations": [{"location_id": 23, "location_name": "Cyprus", "score": 0.3303}, {"location_id": 58, "location_name": "Thracia", "score": 0.2214}, {"location_id": 19, "location_name": "Cappadocia", "score": 0.1484}, {"location_id": 30, "location_name": "Germania inferior", "score": 0.0995}, {"location_id": 49, "location_name": "Pannonia superior", "score": 0.0667}, {"location_id": 38, "location_name": "Lycia et Pamphylia", "score": 0.0447}, {"location_id": 32, "location_name": "Hispania citerior", "score": 0.03}, {"location_id": 42, "location_name": "Mesopotamia", "score": 0.0201}, {"location_id": 39, "location_name": "Macedonia", "score": 0.0135}, {"location_id": 17, "location_name": "Britannia", "score": 0.009}], "year_scores": [1.4e-05, 1.4e-05, 9e-06, 1.1e-05, 9e-06, 1.1e-05, 1.4e-05, 1.7e-05, 9e-06, 1.8e-05, 7e-06, 1.3e-05, 7e-06, 1.8e-05, 8e-06, 1.9e-05, 1.5e-05, 1.9e-05, 1.7e-05, 1.9e-05, 9e-06, 9e-06, 1.2e-05, 7e-06, 1.7e-05, 1.5e-05, 9e-06, 1.9e-05, 1.2e-05, 9e-06, 2e-05, 1.4e-05, 1.4e-05, 1e-05, 1.8e-05, 9e-06, 1.1e-05, 1.2e-05, 1.9e-05, 1.1e-05, 1.6e-05, 1.6e-05, 1.1e-05, 1.4e-05, 1.3e-05, 1.5e-05, 1.9e-05, 1.3e-05, 1.6e-05, 2e-05, 1.3e-05, 1e-05, 7e-06, 1.5e-05, 1.4e-05, 1.6e-05, 8e-06, 1e-05, 1.9e-05, 8e-06, 1.2e-05, 1.6e-05, 1.4e-05, 1.6e-05, 1.6e-05, 1e-05, 9e-06, 1.4e-05, 1.9e-05, 1.5e-05, 8e-06, 1.5e-05, 2e-05, 1.9e-05, 1.1e-05, 1.4e-05, 1.9e-05, 1.8e-05, 2.9e-05, 5.2e-05, 8.8e-05, 0.000158, 0.000271, 0.000455, 0.000745, 0.001205, 0.001903, 0.002925, 0.004381, 0.006358, 0.008989, 0.012372, 0.016559, 0.02155, 0.027289, 0.033609, 0.040258, 0.046905, 0.05314, 0.058564, 0.062784, 0.065446, 0.066363, 0.065453, 0.062772, 0.058569, 0.053148, 0.046906, 0.040251, 0.033614, 0.027288, 0.021559, 0.016552, 0.012375, 0.008996, 0.006363, 0.00437, 0.002934, 0.001914, 0.001214, 0.000744, 0.000449, 0.000266, 0.000157, 8.9e-05, 5.2e-05, 3.2e-05, 2.6e-05, 2e-05, 1.5e-05, 1.1e-05, 1.2e-05, 1.1e-05, 1.9e-05, 2e-05, 1.6e-05, 1.9e-05, 1.7e-05, 1e-05, 1.2e-05, 1.3e-05, 2e-05, 1.7e-05, 1.3e-05, 1e-05, 1.7e-05, 1.2e-05, 1.6e-05, 7e-06, 1.5e-05, 9e-06, 1.4e-05, 9e-06, 1.1e-05, 1.8e-05, 1.5e-05, 1.7e-05, 8e-06, 9e-06, 1.4e-05], "year_distribution": {"-795": 1.4e-05, "-785": 1.4e-05, "-775": 9e-06, "-765": 1.1e-05, "-755": 9e-06, "-745": 1.1e-05, "-735": 1.4e-05, "-725": 1.7e-05, "-715": 9e-06, "-705": 1.8e-05, "-695": 7e-06, "-685": 1.3e-05, "-675": 7e-06, "-665": 1.8e-05, "-655": 8e-06, "-645": 1.9e-05, "-635": 1.5e-05, "-625": 1.9e-05, "-615": 1.7e-05, "-605": 1.9e-05, "-595": 9e-06, "-585": 9e-06, "-575": 1.2e-05, "-565": 7e-06, "-555": 1.7e-05, "-545": 1.5e-05, "-535": 9e-06, "-525": 1.9e-05, "-515": 1.2e-05, "-505": 9e-06, "-495": 2e-05, "-485": 1.4e-05, "-475": 1.4e-05, "-465": 1e-05, "-455": 1.8e-05, "-445": 9e-06, "-435": 1.1e-05, "-425": 1.2e-05, "-415": 1.9e-05, "-405": 1.1e-05, "-395": 1.6e-05, "-385": 1.6e-05, "-375": 1.1e-05, "-365": 1.4e-05, "-355": 1.3e-05, "-345": 1.5e-05, "-335": 1.9e-05, "-325": 1.3e-05, "-315": 1.6e-05, "-305": 2e-05, "-295": 1.3e-05, "-285": 1e-05, "-275": 7e-06, "-265": 1.5e-05, "-255": 1.4e-05, "-245": 1.6e-05, "-235": 8e-06, "-225": 1e-05, "-215": 1.9e-05, "-205": 8e-06, "-195": 1.2e-05, "-185": 1.6e-05, "-175": 1.4e-05, "-165": 1.6e-05, "-155": 1.6e-05, "-145": 1e-05, "-135": 9e-06, "-125": 1.4e-05, "-115": 1.9e-05, "-105": 1.5e-05, "-95": 8e-06, "-85": 1.5e-05, "-75": 2e-05, "-65": 1.9e-05, "-55": 1.1e-05, "-45": 1.4e-05, "-35": 1.9e-05, "-25": 1.8e-05, "-15": 2.9e-05, "-5": 5.2e-05, "5": 8.8e-05, "15": 0.000158, "25": 0.000271, "35": 0.000455, "45": 0.000745, "55": 0.001205, "65": 0.001903, "75": 0.002925, "85": 0.004381, "95": 0.006358, "105": 0.008989, "115": 0.012372, "125": 0.016559, "135": 0.02155, "145": 0.027289, "155": 0.033609, "165": 0.040258, "175": 0.046905, "185": 0.05314, "195": 0.058564, "205": 0.062784, "215": 0.065446, "225": 0.066363, "235": 0.065453, "245": 0.062772, "255": 0.058569, "265": 0.053148, "275": 0.046906, "285": 0.040251, "295": 0.033614, "305": 0.027288, "315": 0.021559, "325": 0.016552, "335": 0.012375, "345": 0.008996, "355": 0.006363, "365": 0.00437, "375": 0.002934, "385": 0.001914, "395": 0.001214, "405": 0.000744, "415": 0.000449, "425": 0.000266, "435": 0.000157, "445": 8.9e-05, "455": 5.2e-05, "465": 3.2e-05, "475": 2.6e-05, "485": 2e-05, "495": 1.5e-05, "505": 1.1e-05, "515": 1.2e-05, "525": 1.1e-05, "535": 1.9e-05, "545": 2e-05, "555": 1.6e-05, "565": 1.9e-05, "575": 1.7e-05, "585": 1e-05, "595": 1.2e-05, "605": 1.3e-05, "615": 2e-05, "625": 1.7e-05, "635": 1.3e-05, "645": 1e-05, "655": 1.7e-05, "665": 1.2e-05, "675": 1.6e-05, "685": 7e-06, "695": 1.5e-05, "705": 9e-06, "715": 1.4e-05, "725": 9e-06, "735": 1.1e-05, "745": 1.8e-05, "755": 1.5e-05, "765": 1.7e-05, "775": 8e-06, "785": 9e-06, "795": 1.4e-05}, "date_saliency": [0.863, 0.149, 0.087, 0.164, 0.113, 0.323, 0.899, 0.319, 0.059, 0.68, 0.065, 0.366, 0.117, 0.05, 0.14, 0.273, 0.06, 0.249, 0.063, 0.34, 0.054, 0.221, 0.598, 0.783, 0.411, 0.051, 0.062, 0.052, 0.054, 0.646, 0.06, 0.061, 0.329, 0.134, 0.052, 0.219, 0.05, 0.4, 0.05, 0.195, 0.091, 0.099, 0.082, 0.834, 0.189, 0.05, 0.698, 0.121, 0.221, 0.841, 0.357, 0.326, 0.06, 0.305, 0.125, 0.053, 0.265, 0.13, 0.051, 0.341, 0.055, 0.172, 0.067, 0.056, 0.625, 0.479, 0.106, 0.115, 0.052], "location_saliency": [0.053, 0.253, 0.611, 0.063, 0.79, 0.485, 0.141, 0.075, 0.354, 0.088, 0.114, 0.22, 0.17, 0.792, 0.05, 0.055, 0.396, 0.187, 0.071, 0.188, 0.377, 0.053, 0.389, 0.788, 0.134, 0.05, 0.844, 0.057, 0.17, 0.099, 0.1, 0.294, 0.05, 0.709, 0.136, 0.125, 0.131, 0.733, 0.397, 0.053, 0.05, 0.051, 0.407, 0.386, 0.085, 0.813, 0.172, 0.649, 0.47, 0.135, 0.564, 0.064, 0.612, 0.094, 0.863, 0.133, 0.525, 0.087, 0.202, 0.081, 0.452, 0.106, 0.361, 0.106, 0.104, 0.273, 0.161, 0.154, 0.557], "top_year": 225, "weighted_average_year": 225}, "restoration": [{"input_text": "primurudem basilia donat in ??????????rtis votum solvit libens merito", "top_prediction": "primurudem basilia donat in templum martis votum solvit libens merito", "missing": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "predictions": [{"text": "primurudem basilia donat in templum martis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.240401}, {"text": "primurudem basilia donat in basilia dortis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.187224}, {"text": "primurudem basilia donat in antoninus rtis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.14581}, {"text": "primurudem basilia donat in consul romrtis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.113557}, {"text": "primurudem basilia donat in imperator rtis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.088438}, {"text": "primurudem basilia donat in feliciter rtis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.068876}, {"text": "primurudem basilia donat in monumentumrtis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.053641}, {"text": "primurudem basilia donat in deae dianartis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.041775}, {"text": "primurudem basilia donat in senatus portis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.032535}, {"text": "primurudem basilia donat in augusto sartis votum solvit libens merito", "restored": [28, 29, 30, 31, 32, 33, 34, 35, 36, 37], "score": 0.025338}], "prediction_saliency": [{"text": "primurudem basilia donat in ??????????rtis votum solvit libens merito", "restored_idx": 28, "saliency": [0.036, 0.028, 0.345, 0.083, 0.149, 0.087, 0.129, 0.021, 0.028, 0.021, 0.029, 0.105, 0.317, 0.02, 0.543, 0.02, 0.068, 0.02, 0.58, 0.02, 0.686, 0.158, 0.75, 0.325, 0.731, 0.021, 0.021, 0.041, 0.02, 0.331, 0.162, 0.02, 0.748, 0.04, 0.021, 0.89, 0.092, 0.123, 0.023, 0.592, 0.021, 0.028, 0.05, 0.811, 0.03, 0.293, 0.267, 0.036, 0.099, 0.075, 0.166, 0.773, 0.058, 0.242, 0.827, 0.07, 0.026, 0.02, 0.185, 0.12, 0.212, 0.02, 0.024, 0.637, 0.02, 0.042, 0.249, 0.104, 0.253]}, {"text": "primurudem basilia donat in t?????????rtis votum solvit libens merito", "restored_idx": 29, "saliency": [0.226, 0.022, 0.021, 0.115, 0.703, 0.167, 0.02, 0.132, 0.854, 0.621, 0.024, 0.04, 0.087, 0.02, 0.02, 0.021, 0.02, 0.059, 0.108, 0.094, 0.02, 0.02, 0.02, 0.025, 0.816, 0.053, 0.022, 0.058, 0.142, 0.022, 0.035, 0.097, 0.163, 0.686, 0.034, 0.025, 0.734, 0.029, 0.082, 0.613, 0.02, 0.212, 0.626, 0.915, 0.02, 0.538, 0.026, 0.544, 0.02, 0.286, 0.334, 0.385, 0.021, 0.66, 0.56, 0.19, 0.02, 0.02, 0.021, 0.045, 0.022, 0.022, 0.024, 0.139, 0.137, 0.06, 0.022, 0.03, 0.026]}, {"text": "primurudem basilia donat in te????????rtis votum solvit libens merito", "restored_idx": 30, "saliency": [0.627, 0.842, 0.257, 0.765, 0.313, 0.025, 0.044, 0.059, 0.874, 0.424, 0.071, 0.024, 0.295, 0.04, 0.22, 0.02, 0.144, 0.021, 0.1, 0.021, 0.031, 0.567, 0.174, 0.367, 0.02, 0.022, 0.118, 0.869, 0.071, 0.034, 0.082, 0.048, 0.218, 0.918, 0.215, 0.022, 0.624, 0.024, 0.261, 0.05, 0.02, 0.065, 0.171, 0.022, 0.15, 0.024, 0.234, 0.021, 0.126, 0.521, 0.759, 0.308, 0.02, 0.023, 0.02, 0.021, 0.581, 0.022, 0.023, 0.224, 0.061, 0.02, 0.125, 0.02, 0.296, 0.02, 0.105, 0.036, 0.04]}, {"text": "primurudem basilia donat in tem???????rtis votum solvit libens merito", "restored_idx": 31, "saliency": [0.032, 0.828, 0.1, 0.02, 0.647, 0.053, 0.126, 0.838, 0.252, 0.221, 0.022, 0.201, 0.055, 0.02, 0.164, 0.058, 0.02, 0.236, 0.021, 0.087, 0.025, 0.021, 0.554, 0.382, 0.044, 0.049, 0.02, 0.02, 0.153, 0.537, 0.023, 0.769, 0.389, 0.065, 0.028, 0.249, 0.034, 0.049, 0.125, 0.086, 0.771, 0.02, 0.021, 0.291, 0.099, 0.027, 0.099, 0.272, 0.02, 0.284, 0.766, 0.061, 0.02, 0.841, 0.021, 0.086, 0.04, 0.041, 0.191, 0.02, 0.661, 0.062, 0.055, 0.059, 0.693, 0.293, 0.021, 0.02, 0.02]}, {"text": "primurudem basilia donat in temp??????rtis votum solvit libens merito", "restored_idx": 32, "saliency": [0.303, 0.281, 0.033, 0.799, 0.087, 0.585, 0.371, 0.062, 0.48, 0.024, 0.538, 0.037, 0.868, 0.061, 0.434, 0.034, 0.111, 0.031, 0.352, 0.044, 0.255, 0.044, 0.043, 0.171, 0.08, 0.074, 0.471, 0.023, 0.023, 0.444, 0.021, 0.064, 0.367, 0.056, 0.026, 0.208, 0.043, 0.13, 0.045, 0.02, 0.023, 0.678, 0.021, 0.489, 0.074, 0.843, 0.029, 0.041, 0.736, 0.024, 0.114, 0.243, 0.021, 0.042, 0.104, 0.02, 0.02, 0.681, 0.897, 0.134, 0.02, 0.047, 0.022, 0.715, 0.026, 0.021, 0.507, 0.027, 0.262]}, {"text": "primurudem basilia donat in templ?????rtis votum solvit libens merito", "restored_idx": 33, "saliency": [0.02, 0.024, 0.088, 0.472, 0.108, 0.657, 0.022, 0.459, 0.107, 0.021, 0.027, 0.02, 0.02, 0.077, 0.6, 0.13, 0.112, 0.021, 0.021, 0.025, 0.272, 0.062, 0.027, 0.026, 0.643, 0.207, 0.093, 0.022, 0.02, 0.044, 0.071, 0.022, 0.022, 0.025, 0.02, 0.03, 0.718, 0.232, 0.176, 0.031, 0.532, 0.618, 0.021, 0.665, 0.643, 0.042, 0.604, 0.02, 0.698, 0.098, 0.022, 0.056, 0.021, 0.462, 0.137, 0.16, 0.026, 0.769, 0.02, 0.049, 0.021, 0.02, 0.023, 0.231, 0.719, 0.197, 0.025, 0.061, 0.826]}, {"text": "primurudem basilia donat in templu????rtis votum solvit libens merito", "restored_idx": 34, "saliency": [0.075, 0.02, 0.904, 0.314, 0.48, 0.022, 0.02, 0.052, 0.031, 0.165, 0.307, 0.511, 0.021, 0.315, 0.19, 0.025, 0.806, 0.02, 0.026, 0.196, 0.108, 0.043, 0.02, 0.02, 0.211, 0.465, 0.404, 0.768, 0.034, 0.057, 0.329, 0.141, 0.144, 0.546, 0.042, 0.483, 0.036, 0.061, 0.65, 0.047, 0.769, 0.021, 0.023, 0.152, 0.709, 0.347, 0.024, 0.756, 0.837, 0.031, 0.074, 0.058, 0.753, 0.063, 0.26, 0.047, 0.542, 0.111, 0.285, 0.248, 0.606, 0.02, 0.044, 0.023, 0.031, 0.02, 0.878, 0.205, 0.117]}, {"text": "primurudem basilia donat in templum???rtis votum solvit libens merito", "restored_idx": 35, "saliency": [0.056, 0.077, 0.021, 0.09, 0.045, 0.801, 0.02, 0.613, 0.02, 0.021, 0.378, 0.05, 0.079, 0.17, 0.214, 0.02, 0.02, 0.716, 0.238, 0.608, 0.024, 0.034, 0.049, 0.02, 0.406, 0.079, 0.031, 0.149, 0.421, 0.023, 0.784, 0.17, 0.853, 0.832, 0.032, 0.52, 0.021, 0.026, 0.02, 0.02, 0.141, 0.021, 0.021, 0.394, 0.079, 0.022, 0.021, 0.02, 0.02, 0.121, 0.477, 0.187, 0.096, 0.02, 0.688, 0.021, 0.023, 0.057, 0.027, 0.184, 0.02, 0.514, 0.403, 0.066, 0.496, 0.092, 0.024, 0.256, 0.126]}, {"text": "primurudem basilia donat in templum ??rtis votum solvit libens merito", "restored_idx": 36, "saliency": [0.022, 0.031, 0.111, 0.037, 0.595, 0.202, 0.069, 0.021, 0.215, 0.085, 0.797, 0.692, 0.908, 0.022, 0.067, 0.047, 0.02, 0.567, 0.129, 0.021, 0.118, 0.02, 0.484, 0.412, 0.02, 0.528, 0.346, 0.743, 0.531, 0.13, 0.2, 0.027, 0.081, 0.504, 0.056, 0.023, 0.02, 0.032, 0.024, 0.036, 0.576, 0.021, 0.02, 0.02, 0.021, 0.69, 0.241, 0.108, 0.02, 0.038, 0.024, 0.488, 0.821, 0.069, 0.021, 0.578, 0.037, 0.055, 0.044, 0.091, 0.02, 0.027, 0.037, 0.02, 0.084, 0.421, 0.03, 0.02, 0.02]}, {"text": "primurudem basilia donat in templum m?rtis votum solvit libens merito", "restored_idx": 37, "saliency": [0.031, 0.021, 0.061, 0.14, 0.531, 0.15, 0.048, 0.04, 0.437, 0.363, 0.024, 0.022, 0.093, 0.026, 0.085, 0.02, 0.02, 0.549, 0.09, 0.023, 0.031, 0.382, 0.175, 0.119, 0.049, 0.759, 0.694, 0.021, 0.533, 0.289, 0.034, 0.502, 0.285, 0.233, 0.02, 0.02, 0.042, 0.02, 0.117, 0.797, 0.065, 0.02, 0.021, 0.33, 0.022, 0.02, 0.02, 0.616, 0.02, 0.139, 0.023, 0.531, 0.02, 0.042, 0.245, 0.058, 0.814, 0.164, 0.022, 0.02, 0.02, 0.117, 0.328, 0.859, 0.16, 0.119, 0.022, 0.514, 0.292]}]}], "contextualize": [{"ids": ["HD000012", "HD055268", "EDCS-04500120", "EDR102948", "HD018492", "HD029481", "EDCS-11200340", "HD049281", "EDR074819", "HD031829"], "ids_alt": [{"TMid": "199228", "geoID": "21473"}, {"TMid": "212458", "geoID": "14230"}, {"TMid": "348192", "geoID": "3190"}, {"TMid": "489102", "geoID": "3190"}, {"TMid": "158923", "geoID": "1002"}, {"TMid": "284719", "geoID": "5421"}, {"TMid": "193847", "geoID": "8721"}, {"TMid": "502918", "geoID": "4210"}, {"TMid": "391820", "geoID": "3190"}, {"TMid": "410291", "geoID": "7491"}], "text": ["Primurudem Basilia donat in templum Martis votum solvit libens merito", "Dibus Manibus Basilia coniugi carissimae et sibi vivus fecit", "In honorem domus divinae templum Martis et Victoriae restituit", "Marti Augusto sacrum Titus Flavius basilicam ampliari curavit", "Voto suscepto basiliam et signum Martis ponendum curavit", "Deo Marti victori aram posuit pro salute sua et suorum", "Basilia pia vixit annis triginta mensibus quinque diebus decem", "Iovi Optimo Maximo et Marti conservatori votum libens reddidit", "Victoriae Augustae et Marti Pacifero sacrum posuit", "Dis Deabusque omnibus aram aramque templi Martis dedicavit"], "location_ids": [17, 17, 38, 38, 22, 35, 3, 20, 38, 8], "location_names": ["Britannia", "Britannia", "Roma", "Roma", "Germania Inferior", "Pannonia Superior", "Africa Proconsularis", "Gallia Narbonensis", "Roma", "Baetica"], "date_min": [301, 151, 212, 180, 170, 195, 250, 160, 190, 140], "date_max": [400, 270, 245, 230, 235, 260, 320, 210, 250, 200], "partner_link": ["https://edh.ub.uni-heidelberg.de/edh/inschrift/HD000012", "https://edh.ub.uni-heidelberg.de/edh/inschrift/HD055268", "http://www.manfredclauss.de/edcs/EDCS-04500120", "http://www.edr-edr.it/edr_programmi/res_complex_comune.php?do=book&id_nr=EDR102948", "https://edh.ub.uni-heidelberg.de/edh/inschrift/HD018492", "https://edh.ub.uni-heidelberg.de/edh/inschrift/HD029481", "http://www.manfredclauss.de/edcs/EDCS-11200340", "https://edh.ub.uni-heidelberg.de/edh/inschrift/HD049281", "http://www.edr-edr.it/edr_programmi/res_complex_comune.php?do=book&id_nr=EDR074819", "https://edh.ub.uni-heidelberg.de/edh/inschrift/HD031829"], "score": [0.981, 0.947, 0.907, 0.875, 0.839, 0.805, 0.769, 0.738, 0.702, 0.668]}], "embedding": null, "num_windows": 1};
-  var currentExportTab = 'epidoc';
+  (function initThemeController() {
+    var THEME_STORAGE_KEY = 'ptp-dashboard-theme';
+    var themeMediaQuery = null;
+    try {
+      themeMediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    } catch (e) {}
 
-  function toggleTheme() {
-    var isDark = document.body.classList.toggle('dark-theme');
-    var sun = document.getElementById('sunIcon');
-    var moon = document.getElementById('moonIcon');
-    if (isDark) {
-      sun.style.display = 'none';
-      moon.style.display = 'block';
-      moon.style.stroke = '#fff';
-      moon.style.fill = 'none';
-    } else {
-      sun.style.display = 'block';
-      moon.style.display = 'none';
+    function normalizeThemeMode(mode) {
+      return (mode === 'light' || mode === 'dark' || mode === 'system') ? mode : 'system';
     }
-    if (window.updateMapTheme) {
-      window.updateMapTheme(isDark);
+
+    function resolveEffectiveTheme(mode) {
+      if (mode === 'light' || mode === 'dark') return mode;
+      return themeMediaQuery && themeMediaQuery.matches ? 'dark' : 'light';
     }
-    if (window.redrawTimeline) {
-      window.redrawTimeline();
+
+    function saveThemeMode(mode) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, mode);
+      } catch (e) {}
     }
-    if (window.redrawEmbedding) {
-      window.redrawEmbedding();
+
+    var currentThemeMode = normalizeThemeMode(
+      document.documentElement.getAttribute('data-theme-mode')
+    );
+    var selector = document.getElementById('themeSelector');
+    var themeButtons = selector ? selector.querySelectorAll('.theme-selector-btn') : [];
+
+    function syncThemeButtons(mode) {
+      themeButtons.forEach(function(btn) {
+        var isActive = btn.getAttribute('data-theme') === mode;
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
     }
-  }
+
+    function applyTheme(mode) {
+      var normalized = normalizeThemeMode(mode);
+      currentThemeMode = normalized;
+      var prevEffective = document.documentElement.getAttribute('data-theme');
+      var effective = resolveEffectiveTheme(normalized);
+      var isDark = effective === 'dark';
+      document.documentElement.setAttribute('data-theme', effective);
+      document.documentElement.setAttribute('data-theme-mode', normalized);
+      syncThemeButtons(normalized);
+      if (effective !== prevEffective) {
+        if (window.updateMapTheme) {
+          window.updateMapTheme(isDark);
+        }
+        if (window.redrawTimeline) {
+          window.redrawTimeline();
+        }
+        if (window.redrawEmbedding) {
+          window.redrawEmbedding();
+        }
+      }
+    }
+
+    if (selector) {
+      selector.addEventListener('click', function(ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('.theme-selector-btn') : null;
+        if (!btn) return;
+        var nextMode = normalizeThemeMode(btn.getAttribute('data-theme'));
+        saveThemeMode(nextMode);
+        applyTheme(nextMode);
+      });
+    }
+    syncThemeButtons(currentThemeMode);
+
+    if (themeMediaQuery) {
+      var handleSystemChange = function() {
+        if (currentThemeMode === 'system') {
+          applyTheme('system');
+        }
+      };
+      if (themeMediaQuery.addEventListener) {
+        themeMediaQuery.addEventListener('change', handleSystemChange);
+      } else if (themeMediaQuery.addListener) {
+        themeMediaQuery.addListener(handleSystemChange);
+      }
+    }
+  })();
+
+  var currentExportTab = 'epidoc';
+  var EXPORT_CODE_IDS = {
+    epidoc: 'codeEpidoc',
+    latex: 'codeLatex',
+    bibtex: 'codeBibtex',
+    json: 'codeJson'
+  };
 
   function openExportModal() {
     document.getElementById('exportModal').classList.add('active');
@@ -3179,53 +3292,52 @@ Lat: 37.89, Lng: -4.78</title></polygon>
     document.getElementById('exportModal').classList.remove('active');
   }
 
-  function switchExportTab(tabId) {
+  function switchExportTab(btn, tabId) {
     currentExportTab = tabId;
     document.querySelectorAll('.modal-tab-btn').forEach(function(b) { b.classList.remove('active'); });
     document.querySelectorAll('.tab-pane').forEach(function(p) { p.style.display = 'none'; });
-    if (event && event.currentTarget) {
-      event.currentTarget.classList.add('active');
+    if (btn && btn.classList) {
+      btn.classList.add('active');
     }
     var target = document.getElementById('tabContent-' + tabId);
     if (target) target.style.display = 'block';
   }
 
-  function copyCurrentTabContent() {
-    var targetId = 'codeEpidoc';
-    if (currentExportTab === 'latex') targetId = 'codeLatex';
-    else if (currentExportTab === 'bibtex') targetId = 'codeBibtex';
-    else if (currentExportTab === 'json') targetId = 'codeJson';
+  function fallbackCopy(text, msg) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    alert(msg);
+  }
 
+  function copyTextToClipboard(text, msg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function() {
+        alert(msg);
+      }).catch(function() {
+        fallbackCopy(text, msg);
+      });
+    } else {
+      fallbackCopy(text, msg);
+    }
+  }
+
+  function copyCurrentTabContent() {
+    var targetId = EXPORT_CODE_IDS[currentExportTab] || 'codeEpidoc';
     var codeEl = document.getElementById(targetId);
     if (!codeEl) return;
-    var text = codeEl.textContent;
-
-    navigator.clipboard.writeText(text).then(function() {
-      alert('Copied to clipboard.');
-    }).catch(function() {
-      var ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      alert('Copied to clipboard.');
-    });
+    copyTextToClipboard(codeEl.textContent, 'Copied to clipboard.');
   }
 
   function copyJsonData() {
-    var jsonText = JSON.stringify(INFERENCE_DATA, null, 2);
-    navigator.clipboard.writeText(jsonText).then(function() {
-      alert('Inference JSON copied to clipboard.');
-    }).catch(function() {
-      var ta = document.createElement('textarea');
-      ta.value = jsonText;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      alert('Inference JSON copied to clipboard.');
-    });
+    var codeEl = document.getElementById('codeJson');
+    if (!codeEl) return;
+    copyTextToClipboard(codeEl.textContent, 'Inference JSON copied to clipboard.');
   }
 </script>
 </body>

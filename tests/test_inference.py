@@ -16,12 +16,12 @@
 
 import argparse
 import http.client
+import io
 import json
 import os
 import subprocess
 import sys
 import types
-import urllib.error
 import pytest
 import run_inference
 from run_inference import (
@@ -267,25 +267,11 @@ def test_download_model_file_atomic_and_cleanup(tmp_path, monkeypatch):
   assert not dest.exists()
 
   # Simulate successful download to a bare filename (empty dirname)
-  class GoodResponse:
-    def __init__(self):
-      self.done = False
-
-    def read(self, _n):
-      if self.done:
-        return b""
-      self.done = True
-      return b"complete-model-payload"
-
-    def __enter__(self):
-      return self
-
-    def __exit__(self, *_):
-      return False
-
   monkeypatch.chdir(tmp_path)
   monkeypatch.setattr(
-      run_inference.urllib.request, "urlopen", lambda _u, timeout=60: GoodResponse()
+      run_inference.urllib.request,
+      "urlopen",
+      lambda _u, timeout=60: io.BytesIO(b"complete-model-payload"),
   )
   _download_model_file("https://example.invalid/bare.pkl", "bare.pkl")
   assert (tmp_path / "bare.pkl").read_bytes() == b"complete-model-payload"

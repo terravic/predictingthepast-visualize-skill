@@ -46,6 +46,7 @@ import pickle
 import random
 import shutil
 import sys
+import tempfile
 from typing import Any, NamedTuple
 import urllib.error
 import urllib.request
@@ -63,9 +64,23 @@ _GREEK_FILES: dict[str, str] = {
     'retrieval': 'iphi_emb_xid153143996.pkl',
 }
 
+_LANGUAGE_FILES: dict[str, dict[str, str]] = {
+    'latin': _LATIN_FILES,
+    'greek': _GREEK_FILES,
+}
+
 # Region-name lookup files mapping numeric location IDs to human-readable names.
-_LATIN_REGION_FILE: str = 'led-region-sub.txt'
-_GREEK_REGION_FILE: str = 'iphi-region-sub.txt'
+_REGION_FILES: dict[str, str] = {
+    'latin': 'led-region-sub.txt',
+    'greek': 'iphi-region-sub.txt',
+}
+
+_MOCK_TARGET_YEARS: dict[str, int] = {
+    'latin': 220,
+    'greek': -330,
+}
+
+_EMBEDDING_DIM: int = 384
 
 # Path to the skill's references/ directory, resolved relative to this script.
 _REFERENCES_DIR: str = os.path.join(
@@ -86,7 +101,8 @@ _MODELS_DIR: str = os.path.join(
 GCS_BASE: str = 'https://storage.googleapis.com/ithaca-resources/models'
 
 # Windowing constraints: texts longer than _MAX_LEN characters are split into
-# overlapping windows. The final window is discarded if shorter than _MIN_LEN.
+# overlapping windows. If the final window is shorter than _MIN_LEN, it expands
+# backwards to cover the tail.
 _MAX_LEN: int = 750
 _MIN_LEN: int = 25
 
@@ -101,7 +117,7 @@ def _load_region_names(language: str) -> list[str]:
   Returns:
     Ordered list of region name strings, indexed by location_id.
   """
-  filename = _LATIN_REGION_FILE if language == 'latin' else _GREEK_REGION_FILE
+  filename = _REGION_FILES[language]
   path = os.path.join(_REFERENCES_DIR, filename)
   try:
     with open(path, 'r', encoding='utf-8') as f:
@@ -186,7 +202,7 @@ def _enrich_attribution(
     years = [_year_bin_to_year(i) for i in range(len(scores))]
     attr_dict['year_distribution'] = {str(y): s for y, s in zip(years, scores)}
     if scores:
-      top_idx = max(range(len(scores)), key=lambda i: scores[i])
+      top_idx = max(range(len(scores)), key=scores.__getitem__)
       attr_dict['top_year'] = years[top_idx]
       total = sum(scores)
       if total > 0:
@@ -331,14 +347,21 @@ def _download_model_file(url: str, dest_path: str) -> None:
 
   parent = os.path.dirname(os.path.abspath(dest_path))
   os.makedirs(parent, exist_ok=True)
-  tmp_path = f'{dest_path}.part.{os.getpid()}'
+  tmp_path: str | None = None
   try:
     with (
         urllib.request.urlopen(url, timeout=60) as resp,
-        open(tmp_path, 'wb') as f,
+        tempfile.NamedTemporaryFile(
+            mode='wb',
+            dir=parent,
+            prefix=f'{os.path.basename(dest_path)}.part.',
+            delete=False,
+        ) as f,
     ):
+      tmp_path = f.name
       shutil.copyfileobj(resp, f, length=65536)
     os.replace(tmp_path, dest_path)
+    tmp_path = None
     print(f'[*] Successfully downloaded to {dest_path}', file=sys.stderr)
   except (
       urllib.error.URLError,
@@ -346,16 +369,14 @@ def _download_model_file(url: str, dest_path: str) -> None:
       TimeoutError,
       OSError,
   ) as e:
-    with contextlib.suppress(FileNotFoundError):
-      os.remove(tmp_path)
     print(
         f'ERROR: Failed downloading model file {url}: {e}', file=sys.stderr
     )
     sys.exit(1)
-  except BaseException:
-    with contextlib.suppress(FileNotFoundError):
-      os.remove(tmp_path)
-    raise
+  finally:
+    if tmp_path is not None:
+      with contextlib.suppress(FileNotFoundError):
+        os.remove(tmp_path)
 
 
 def _load_resources(
@@ -364,7 +385,7 @@ def _load_resources(
   """Loads the model checkpoint, and dataset/retrieval embeddings if needed."""
   from predictingthepast.eval import inference
 
-  files = _LATIN_FILES if args.language == 'latin' else _GREEK_FILES
+  files = _LANGUAGE_FILES[args.language]
   needed_keys = ['checkpoint'] + (
       ['dataset', 'retrieval'] if args.contextualize else []
   )
@@ -676,7 +697,7 @@ def _generate_mock_attribution(
       for idx, w in zip(top_loc_indices, raw_weights)
   ]
 
-  target_year = 220 if language == 'latin' else -330
+  target_year = _MOCK_TARGET_YEARS[language]
   target_bin = max(
       0, min(_NUM_DATE_BINS - 1, (target_year - _DATE_MIN) // _DATE_INTERVAL)
   )
@@ -694,18 +715,13 @@ def _generate_mock_attribution(
   date_saliency = [round(0.05 + 0.85 * (rng.random() ** 3), 3) for _ in text]
   loc_saliency = [round(0.05 + 0.85 * (rng.random() ** 3), 3) for _ in text]
 
-  enriched = _enrich_attribution(
-      {
-          'input_text': text,
-          'locations': locations,
-          'year_scores': year_scores,
-          'date_saliency': date_saliency,
-          'location_saliency': loc_saliency,
-      },
-      [],
-  )
-  assert enriched is not None
-  return enriched
+  return {
+      'input_text': text,
+      'locations': locations,
+      'year_scores': year_scores,
+      'date_saliency': date_saliency,
+      'location_saliency': loc_saliency,
+  }
 
 
 def _generate_mock_restoration(
@@ -718,9 +734,7 @@ def _generate_mock_restoration(
   if not missing_indices:
     return {}
 
-  candidates_pool = _MOCK_RESTORATION_CANDIDATES[
-      'latin' if language == 'latin' else 'greek'
-  ]
+  candidates_pool = _MOCK_RESTORATION_CANDIDATES[language]
 
   predictions = []
   raw_scores = [math.exp(-0.25 * i) for i in range(min(10, beam_width))]
@@ -762,6 +776,11 @@ def _generate_mock_restoration(
   }
 
 
+def _is_mock_test_or_valid(record_id: str) -> bool:
+  """Returns True when a mock record ID hashes into the held-out split (3 or 4)."""
+  return int(hashlib.md5(record_id.encode()).hexdigest(), 16) % 10 in (3, 4)
+
+
 def _generate_mock_contextualization(
     text: str,
     language: str,
@@ -772,60 +791,54 @@ def _generate_mock_contextualization(
   """Generates high-fidelity synthetic contextualization parallel records."""
   rng = _seeded_rng(text)
 
-  pool = _MOCK_CONTEXTUALIZATION_SAMPLES[
-      'latin' if language == 'latin' else 'greek'
-  ]
+  pool = _MOCK_CONTEXTUALIZATION_SAMPLES[language]
   name_to_id = {n.lower(): idx for idx, n in enumerate(region_names)}
-  eligible = [
-      item
-      for item in pool
-      if not (
-          exclude_test_valid
-          and int(hashlib.md5(item.record_id.encode()).hexdigest(), 16) % 10
-          in (3, 4)
-      )
-  ]
+  if exclude_test_valid:
+    eligible = [item for item in pool if not _is_mock_test_or_valid(item.record_id)]
+  else:
+    eligible = list(pool)
 
-  ids, ids_alt, texts, loc_ids, loc_names = [], [], [], [], []
-  d_mins, d_maxs, partner_links, scores = [], [], [], []
+  result: dict[str, list[Any]] = {
+      'ids': [],
+      'ids_alt': [],
+      'text': [],
+      'location_ids': [],
+      'location_names': [],
+      'date_min': [],
+      'date_max': [],
+      'partner_link': [],
+      'score': [],
+  }
 
   base_score = 0.985
   for i, item in enumerate(eligible[:top_k]):
-    lid = name_to_id.get(item.location_name.lower(), item.fallback_location_id)
-    lname = (
-        region_names[lid]
-        if 0 <= lid < len(region_names)
+    location_id = name_to_id.get(
+        item.location_name.lower(), item.fallback_location_id
+    )
+    location_name = (
+        region_names[location_id]
+        if 0 <= location_id < len(region_names)
         else item.location_name
     )
 
     score = round(base_score - (i * 0.035) - (0.01 * rng.random()), 3)
-    ids.append(item.record_id)
-    ids_alt.append({'TMid': item.tmid, 'geoID': item.geoid})
-    texts.append(item.text)
-    loc_ids.append(lid)
-    loc_names.append(lname)
-    d_mins.append(item.date_min)
-    d_maxs.append(item.date_max)
-    partner_links.append(item.partner_link)
-    scores.append(score)
+    result['ids'].append(item.record_id)
+    result['ids_alt'].append({'TMid': item.tmid, 'geoID': item.geoid})
+    result['text'].append(item.text)
+    result['location_ids'].append(location_id)
+    result['location_names'].append(location_name)
+    result['date_min'].append(item.date_min)
+    result['date_max'].append(item.date_max)
+    result['partner_link'].append(item.partner_link)
+    result['score'].append(score)
 
-  return {
-      'ids': ids,
-      'ids_alt': ids_alt,
-      'text': texts,
-      'location_ids': loc_ids,
-      'location_names': loc_names,
-      'date_min': d_mins,
-      'date_max': d_maxs,
-      'partner_link': partner_links,
-      'score': scores,
-  }
+  return result
 
 
 def _generate_mock_embedding(text: str) -> list[float]:
   """Generates a 384-dimensional normalized synthetic vector."""
   rng = _seeded_rng(text)
-  vec = [rng.gauss(0.0, 1.0) for _ in range(384)]
+  vec = [rng.gauss(0.0, 1.0) for _ in range(_EMBEDDING_DIM)]
   norm = math.hypot(*vec) or 1.0
   return [round(x / norm, 6) for x in vec]
 
@@ -848,8 +861,6 @@ def _process_mock(
   for w in windows:
     if args.attribute:
       all_attr.append(_generate_mock_attribution(w, args.language, region_names))
-    else:
-      all_attr.append(None)
 
     if args.restore and ('?' in w or '#' in w):
       all_restore.append(
@@ -870,24 +881,19 @@ def _process_mock(
               exclude_test_valid=args.contextualize_exclude_test_valid,
           )
       )
-    else:
-      all_ctx.append(None)
 
-  final_attr = None
-  if args.attribute:
-    if len(windows) > 1:
-      final_attr = _enrich_attribution(
-          average_attributions(all_attr), region_names
-      )
-    else:
-      final_attr = all_attr[0] if all_attr else None
-
+  final_attr = (
+      _enrich_attribution(average_attributions(all_attr), region_names)
+      if args.attribute
+      else None
+  )
   final_restore = all_restore if any(all_restore) else None
   final_ctx = all_ctx if args.contextualize else None
-
-  embedding = None
-  if args.embedding:
-    embedding = _generate_mock_embedding(windows[0] if windows else '')
+  embedding = (
+      _generate_mock_embedding(windows[0] if windows else '')
+      if args.embedding
+      else None
+  )
 
   return final_attr, final_restore, final_ctx, embedding
 
@@ -895,6 +901,102 @@ def _process_mock(
 # ==============================================================================
 # Live JAX Processing
 # ==============================================================================
+
+
+def _run_window_attribution(
+    inference: Any,
+    window: str,
+    window_num: int,
+    *,
+    forward: Any,
+    params: Any,
+    alphabet: Any,
+    vocab_char_size: int,
+) -> dict[str, Any] | None:
+  """Runs attribution on a single window, returning None on failure."""
+  try:
+    attr = inference.attribute(
+        window,
+        forward=forward,
+        params=params,
+        alphabet=alphabet,
+        vocab_char_size=vocab_char_size,
+    )
+    attr_dict = _to_dict(attr)
+    if attr_dict:
+      attr_dict['input_text'] = window
+    return attr_dict
+  except Exception as e:
+    print(f'Attribution failed for window {window_num}: {e}', file=sys.stderr)
+    return None
+
+
+def _run_window_restoration(
+    inference: Any,
+    window: str,
+    window_num: int,
+    *,
+    args: argparse.Namespace,
+    forward: Any,
+    params: Any,
+    alphabet: Any,
+    vocab_char_size: int,
+) -> dict[str, Any] | None:
+  """Runs restoration on a single window, returning None on failure."""
+  try:
+    restore = inference.restore(
+        window,
+        forward=forward,
+        params=params,
+        alphabet=alphabet,
+        vocab_char_size=vocab_char_size,
+        beam_width=args.restore_beam_width,
+        temperature=args.restore_temperature,
+        unk_restoration_max_len=args.restore_max_len,
+    )
+    restore_dict = _to_dict(restore)
+    if restore_dict:
+      restore_dict['input_text'] = window
+    return restore_dict
+  except Exception as e:
+    print(f'Restoration failed for window {window_num}: {e}', file=sys.stderr)
+    return None
+
+
+def _run_window_contextualization(
+    inference: Any,
+    window: str,
+    window_num: int,
+    *,
+    args: argparse.Namespace,
+    include_test: bool,
+    dataset: Any,
+    retrieval: Any,
+    forward: Any,
+    params: Any,
+    alphabet: Any,
+    region_map: Any,
+) -> dict[str, Any] | None:
+  """Runs contextualization on a single window, returning None on failure."""
+  try:
+    ctx = inference.contextualize(
+        text=window,
+        dataset=dataset,
+        retrieval=retrieval,
+        forward=forward,
+        params=params,
+        alphabet=alphabet,
+        region_map=region_map,
+        include_test=include_test,
+        top_k=args.contextualize_top_k,
+    )
+    return _to_dict(ctx)
+  except Exception as e:
+    print(
+        f'Contextualization failed for window {window_num}: {e}',
+        file=sys.stderr,
+    )
+    return None
 
 
 def _process_windows(
@@ -922,73 +1024,109 @@ def _process_windows(
 
   include_test = not args.contextualize_exclude_test_valid
 
-  for i, window in enumerate(windows):
-    print(f'Processing window {i+1}/{len(windows)}...', file=sys.stderr)
+  for i, window in enumerate(windows, 1):
+    print(f'Processing window {i}/{len(windows)}...', file=sys.stderr)
 
     if args.attribute:
-      try:
-        attr = inference.attribute(
-            window,
-            forward=forward,
-            params=params,
-            alphabet=alphabet,
-            vocab_char_size=vocab_char_size,
-        )
-        attr_dict = _to_dict(attr)
-        if attr_dict:
-          attr_dict['input_text'] = window
-        all_attr.append(attr_dict)
-      except Exception as e:
-        print(f'Attribution failed for window {i+1}: {e}', file=sys.stderr)
-        all_attr.append(None)
-    else:
-      all_attr.append(None)
+      all_attr.append(
+          _run_window_attribution(
+              inference,
+              window,
+              i,
+              forward=forward,
+              params=params,
+              alphabet=alphabet,
+              vocab_char_size=vocab_char_size,
+          )
+      )
 
     if args.restore and ('?' in window or '#' in window):
-      try:
-        restore = inference.restore(
-            window,
-            forward=forward,
-            params=params,
-            alphabet=alphabet,
-            vocab_char_size=vocab_char_size,
-            beam_width=args.restore_beam_width,
-            temperature=args.restore_temperature,
-            unk_restoration_max_len=args.restore_max_len,
-        )
-        restore_dict = _to_dict(restore)
-        if restore_dict:
-          restore_dict['input_text'] = window
-        all_restore.append(restore_dict)
-      except Exception as e:
-        print(f'Restoration failed for window {i+1}: {e}', file=sys.stderr)
-        all_restore.append(None)
+      all_restore.append(
+          _run_window_restoration(
+              inference,
+              window,
+              i,
+              args=args,
+              forward=forward,
+              params=params,
+              alphabet=alphabet,
+              vocab_char_size=vocab_char_size,
+          )
+      )
     else:
       all_restore.append(None)
 
     if args.contextualize:
-      try:
-        ctx = inference.contextualize(
-            text=window,
-            dataset=dataset,
-            retrieval=retrieval,
-            forward=forward,
-            params=params,
-            alphabet=alphabet,
-            region_map=region_map,
-            include_test=include_test,
-            top_k=args.contextualize_top_k,
-        )
-        all_ctx.append(_to_dict(ctx))
-      except Exception as e:
-        print(
-            f'Contextualization failed for window {i+1}: {e}', file=sys.stderr
-        )
-        all_ctx.append(None)
-    else:
-      all_ctx.append(None)
+      all_ctx.append(
+          _run_window_contextualization(
+              inference,
+              window,
+              i,
+              args=args,
+              include_test=include_test,
+              dataset=dataset,
+              retrieval=retrieval,
+              forward=forward,
+              params=params,
+              alphabet=alphabet,
+              region_map=region_map,
+          )
+      )
 
   return all_attr, all_restore, all_ctx
+
+
+def _process_live(
+    windows: list[str], args: argparse.Namespace
+) -> tuple[
+    dict[str, Any] | None,
+    list[dict[str, Any]] | None,
+    list[dict[str, Any] | None] | None,
+    list[float] | None,
+]:
+  """Executes inference in live JAX mode across all windows."""
+  model_config, region_map, alphabet, params, forward, dataset, retrieval = (
+      _load_resources(args)
+  )
+  all_attr, all_restore, all_ctx = _process_windows(
+      windows=windows,
+      args=args,
+      forward=forward,
+      params=params,
+      alphabet=alphabet,
+      vocab_char_size=model_config['vocab_char_size'],
+      dataset=dataset,
+      retrieval=retrieval,
+      region_map=region_map,
+  )
+
+  region_names = (
+      _load_region_names(args.language)
+      if args.attribute or args.contextualize
+      else []
+  )
+  final_attr = (
+      _enrich_attribution(average_attributions(all_attr), region_names)
+      if args.attribute
+      else None
+  )
+  final_restore = all_restore if any(all_restore) else None
+  final_ctx = (
+      [_enrich_contextualization(c, region_names) for c in all_ctx]
+      if args.contextualize
+      else None
+  )
+  embedding = (
+      generate_embedding(
+          text=windows[0],
+          forward=forward,
+          params=params,
+          alphabet=alphabet,
+      )
+      if args.embedding
+      else None
+  )
+  return final_attr, final_restore, final_ctx, embedding
 
 
 def generate_embedding(
@@ -1017,16 +1155,12 @@ def generate_embedding(
 
 
 def _format_year(year: int) -> str:
-  """Formats an integer year as '<N> BCE' or '<N> CE'."""
-  return f'{abs(year)} BCE' if year < 0 else f'{year} CE'
+  """Formats an integer year as '<N> BCE' or '<N> CE' (no year 0)."""
+  return f'{abs(year)} BCE' if year < 0 else f'{year or 1} CE'
 
 
-def _handle_output(
-    *,
-    output: dict[str, Any],
-    args: argparse.Namespace,
-) -> None:
-  """Prints a human-readable inference summary and writes the output JSON."""
+def _print_summary(output: dict[str, Any], args: argparse.Namespace) -> None:
+  """Prints a human-readable inference summary to stderr."""
   final_attr = output['attribution']
   final_restore = output['restoration']
   final_ctx = output['contextualize']
@@ -1091,8 +1225,13 @@ def _handle_output(
 
   print('\n=========================\n', file=sys.stderr)
 
-  if args.output_json is not None:
-    with open(args.output_json, 'w', encoding='utf-8') as f:
+
+def _write_output_json(
+    output: dict[str, Any], output_json_path: str | None
+) -> None:
+  """Writes the inference output dict to a file or stdout."""
+  if output_json_path is not None:
+    with open(output_json_path, 'w', encoding='utf-8') as f:
       json.dump(output, f, indent=2)
   else:
     print(json.dumps(output, indent=2))
@@ -1223,7 +1362,7 @@ def main() -> None:
       sys.exit(1)
     text = args.input
   else:
-    if not args.input_file or not args.input_file.strip():
+    if not args.input_file.strip():
       print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
       sys.exit(1)
     with open(args.input_file, 'r', encoding='utf-8-sig') as f:
@@ -1249,47 +1388,9 @@ def main() -> None:
         windows, args
     )
   else:
-    model_config, region_map, alphabet, params, forward, dataset, retrieval = (
-        _load_resources(args)
+    final_attr, final_restore, final_ctx, embedding = _process_live(
+        windows, args
     )
-    vocab_char_size = model_config['vocab_char_size']
-
-    all_attr, all_restore, all_ctx = _process_windows(
-        windows=windows,
-        args=args,
-        forward=forward,
-        params=params,
-        alphabet=alphabet,
-        vocab_char_size=vocab_char_size,
-        dataset=dataset,
-        retrieval=retrieval,
-        region_map=region_map,
-    )
-
-    final_attr = (
-        _enrich_attribution(
-            average_attributions(all_attr), _load_region_names(args.language)
-        )
-        if args.attribute
-        else None
-    )
-
-    final_restore = all_restore if any(all_restore) else None
-
-    if args.contextualize:
-      region_names = _load_region_names(args.language)
-      final_ctx = [_enrich_contextualization(c, region_names) for c in all_ctx]
-    else:
-      final_ctx = None
-
-    embedding = None
-    if args.embedding:
-      embedding = generate_embedding(
-          text=windows[0] if windows else text,
-          forward=forward,
-          params=params,
-          alphabet=alphabet,
-      )
 
   output = {
       'attribution': final_attr,
@@ -1299,7 +1400,8 @@ def main() -> None:
       'num_windows': len(windows),
   }
 
-  _handle_output(output=output, args=args)
+  _print_summary(output, args)
+  _write_output_json(output, args.output_json)
 
 
 if __name__ == '__main__':

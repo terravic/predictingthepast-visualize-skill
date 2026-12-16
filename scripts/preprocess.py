@@ -53,7 +53,7 @@ _ROMAN_NUMERAL_RE = re.compile(
     r'|(?:ix|iv|vi{0,3}|i{1,3})'
     r')\b'
 )
-_LATIN_PUNCT_RE = re.compile(r'[!,;\xb7]')
+_LATIN_PUNCT_TRANS = str.maketrans('', '', '!,;\xb7')
 _SQUARE_BRACKETS_RE = re.compile(r'\[([^\]]*)\]')
 _PAREN_BRACKETS_RE = re.compile(r'\(([^\)]*)\)')
 _ANGLE_BRACKETS_RE = re.compile(r'<([^>]*)>')
@@ -107,7 +107,7 @@ def numerals_to_zero(text: str) -> str:
 
   Arabic digits: any sequence of [0-9] becomes a single '0'.
   Roman numerals: word-boundary-delimited sequences of m/d/c/l/x/v/i
-  are replaced with '0'. Empty matches are skipped.
+  are replaced with '0'.
 
   Args:
       text: Input Latin text.
@@ -178,7 +178,7 @@ def preprocess_latin(text: str) -> str:
       Cleaned text containing only valid characters.
   """
   text = text.replace('\\n', ' ').replace('\n', ' ').lower()
-  text = _LATIN_PUNCT_RE.sub('', text)
+  text = text.translate(_LATIN_PUNCT_TRANS)
   # Strip Leiden brackets before numeral conversion so restored letters inside
   # words (e.g. a[v]gustus, fil[i]us) are not misread as standalone Roman numerals.
   text = _strip_editorial_brackets(text)
@@ -248,7 +248,7 @@ def main() -> None:
       sys.exit(1)
     text = args.input
   else:
-    if not args.input_file or not args.input_file.strip():
+    if not args.input_file.strip():
       print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
       sys.exit(1)
     with open(args.input_file, 'r', encoding='utf-8-sig') as f:

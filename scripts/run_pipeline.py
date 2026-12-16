@@ -31,6 +31,7 @@ Outputs generated in destination directory:
 # ///
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import os
 import shutil
@@ -122,10 +123,8 @@ def _mirror_artifact(dashboard_file: str, artifact_dir: str) -> None:
   try:
     os.makedirs(artifact_dir, exist_ok=True)
     dest_artifact = os.path.join(artifact_dir, 'dashboard.html')
-    try:
+    with contextlib.suppress(shutil.SameFileError):
       shutil.copyfile(dashboard_file, dest_artifact)
-    except shutil.SameFileError:
-      pass
     print(f'Artifact mirrored to: {dest_artifact}', file=sys.stderr)
   except OSError as e:
     print(
@@ -238,7 +237,7 @@ def main() -> None:
 
   args = _parse_args()
 
-  if not args.output_dir or not args.output_dir.strip():
+  if not args.output_dir.strip():
     print(
         'ERROR: --output_dir must be a non-empty directory path.',
         file=sys.stderr,
@@ -249,7 +248,7 @@ def main() -> None:
     if not args.input.strip():
       print('ERROR: --input cannot be empty.', file=sys.stderr)
       sys.exit(1)
-  elif not args.input_file or not args.input_file.strip():
+  elif not args.input_file.strip():
     print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
     sys.exit(1)
 

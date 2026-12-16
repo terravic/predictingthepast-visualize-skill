@@ -16,9 +16,10 @@
 
 import json
 import os
+import pathlib
+import re
 import subprocess
 import sys
-import pytest
 from visualize_results import (
     bce_ce,
     _load_location_coordinates,
@@ -253,7 +254,11 @@ def test_build_html_dashboard_default_osm():
 
   html_out = build_html(mock_data)
   assert "<!DOCTYPE html>" in html_out
-  assert "themeToggle" in html_out
+  assert "themeSelector" in html_out
+  assert "themeBtnLight" in html_out
+  assert "themeBtnDark" in html_out
+  assert "themeBtnSystem" in html_out
+  assert "themeToggle" not in html_out
   assert "svgMapFallback" in html_out  # Offline SVG fallback present
   assert "Leaflet" in html_out or "leaflet" in html_out
   assert "arcgisonline.com" in html_out
@@ -462,6 +467,71 @@ def test_dark_theme_tiles_not_double_inverted_and_word_boundary_saliency():
 
   html_out = build_html({"attribution": attr, "num_windows": 1})
   assert "body.dark-theme .leaflet-tile" not in html_out
+  assert ':root[data-theme="dark"] .leaflet-tile' not in html_out
+
+
+def test_theme_selector_icon_only_three_way(project_root):
+  html_out = build_html({"num_windows": 1})
+
+  # Anti-FOUC init in <head> before </head>
+  head_match = re.search(r"<head>(.*?)</head>", html_out, re.S)
+  assert head_match is not None
+  head_html = head_match.group(1)
+  assert "localStorage.getItem(storageKey)" in head_html
+  assert "prefers-color-scheme: dark" in head_html
+  assert "document.documentElement.setAttribute('data-theme', effective)" in head_html
+
+  # CSS must scope [data-theme="dark"] to :root so button[data-theme="dark"] never matches
+  style_match = re.search(r"<style>(.*?)</style>", html_out, re.S)
+  assert style_match is not None
+  css = style_match.group(1)
+  assert ':root[data-theme="dark"]' in css
+  assert not re.search(r'(?<!:root)\[data-theme="(?:dark|light)"\]', css)
+
+  # Check generated HTML and all committed dashboard HTML files
+  targets = [
+      ("generated", html_out),
+      ("dashboard.html", pathlib.Path(project_root, "dashboard.html").read_text(encoding="utf-8")),
+      ("results/dashboard.html", pathlib.Path(project_root, "results", "dashboard.html").read_text(encoding="utf-8")),
+  ]
+  for label, doc in targets:
+    selector_match = re.search(
+        r'<div id="themeSelector"[^>]*role="group"[^>]*aria-label="Color theme"[^>]*>(.*?)</div>',
+        doc,
+        re.S,
+    )
+    assert selector_match is not None, f"Missing #themeSelector in {label}"
+    selector_inner = selector_match.group(1)
+    assert "onclick=" not in selector_inner
+
+    buttons = re.findall(r"<button\b([^>]*)>(.*?)</button>", selector_inner, re.S)
+    assert len(buttons) == 3, f"Expected 3 theme buttons in {label}"
+    expected = [
+        ("themeBtnLight", "light", "Light theme"),
+        ("themeBtnDark", "dark", "Dark theme"),
+        ("themeBtnSystem", "system", "System theme"),
+    ]
+    for (attrs, body), (btn_id, mode, aria_lbl) in zip(buttons, expected):
+      assert f'id="{btn_id}"' in attrs, f"Missing {btn_id} in {label}"
+      assert f'data-theme="{mode}"' in attrs
+      assert f'aria-label="{aria_lbl}"' in attrs
+      assert f'title="{aria_lbl}"' in attrs
+      assert 'aria-pressed="false"' in attrs
+      assert "<svg " in body and "</svg>" in body
+      # Zero visible text inside button
+      visible_text = re.sub(r"<[^>]+>", "", body).strip()
+      assert visible_text == "", f"Unexpected text {visible_text!r} in {btn_id} ({label})"
+
+    # Zero visible text directly inside #themeSelector outside buttons
+    non_button_text = re.sub(r"<button\b.*?</button>", "", selector_inner, flags=re.S)
+    non_button_text = re.sub(r"<[^>]+>", "", non_button_text).strip()
+    assert non_button_text == "", f"Unexpected label text in #themeSelector ({label})"
+
+    # Live OS preference listener & visual refresh hooks
+    assert "addEventListener('change', handleSystemChange)" in doc
+    assert "window.updateMapTheme(isDark)" in doc
+    assert "window.redrawTimeline()" in doc
+    assert "window.redrawEmbedding()" in doc
 
 
 def test_visualize_cli_fail_closed_bom_and_windows_stdio(tmp_path, project_root):

@@ -34,13 +34,13 @@ self-contained, interactive HTML dashboard with:
   - Digital Epigraphic Stone Squeeze RTI Simulator:
       - 5 epigraphic material shaders (Limestone, Parian Marble, Travertine, Imperial Porphyry, Patinated Bronze)
       - Red lead rubrication (Minium) infill toggle & solar raking light angle slider
-  - Interactive Parallel Text Concordance & Lexical Token Alignment Diffs
+  - Interactive Parallel Text Concordance & Shared Lexical Stem Highlighting
   - Scholarly Research Export Suite:
       - Valid TEI-EpiDoc XML (Leiden-in-XML compliant)
       - LaTeX Critical Apparatus (for journal publications)
       - BibTeX citations (Aeneas 2025, Ithaca 2022)
       - Full inference JSON export
-  - Minimalist Light/Dark theme toggle with clean SVG icons
+  - Icon-only Light / Dark / System 3-way theme selector with live OS preference sync
 
 Usage:
   python3 visualize_results.py --input results.json --output dashboard.html
@@ -53,14 +53,16 @@ Usage:
 
 import argparse
 import functools
+import heapq
 import html
 import itertools
 import json
 import math
+import operator
 import os
 import re
 import sys
-from typing import Any
+from typing import Any, NamedTuple
 import urllib.parse
 
 # Path to references directory relative to this script
@@ -145,7 +147,6 @@ _LATIN_EPIGRAPHIC_LEXICON: dict[str, dict[str, str]] = {
 # Benchmark Epigraphic Genre Clusters in 2D Semantic Space
 _GENRE_CLUSTERS = [
     {
-        'id': 'imperial',
         'name': 'Imperial Edicts & Rescripts',
         'desc': 'Administrative edicts, imperial epistulae, and cursus honorum',
         'x': 52.0,
@@ -154,7 +155,6 @@ _GENRE_CLUSTERS = [
         'color': '#e53935',
     },
     {
-        'id': 'sacred',
         'name': 'Sacred Dedications & Votives',
         'desc': 'Altars, temple dedications, and votive invocations (V.S.L.M., Theoi)',
         'x': -48.0,
@@ -163,7 +163,6 @@ _GENRE_CLUSTERS = [
         'color': '#8e24aa',
     },
     {
-        'id': 'civic',
         'name': 'Civic Decrees & Treaties',
         'desc': 'Boule/Demos decrees, citizenship awards, and state alliances',
         'x': -42.0,
@@ -172,7 +171,6 @@ _GENRE_CLUSTERS = [
         'color': '#1e88e5',
     },
     {
-        'id': 'funerary',
         'name': 'Funerary Epitaphs & Stelae',
         'desc': 'Tombstones, D.M. invocations, and familial commemorations',
         'x': 46.0,
@@ -181,7 +179,6 @@ _GENRE_CLUSTERS = [
         'color': '#fb8c00',
     },
     {
-        'id': 'honorary',
         'name': 'Honorary Statues & Milestones',
         'desc': 'Civic benefactions, public statue bases, and road milestones',
         'x': 6.0,
@@ -280,9 +277,23 @@ _HISTORICAL_EPOCHS: tuple[dict[str, Any], ...] = (
 )
 
 
+_CHAR_ESCAPE_MAP: dict[str, str] = {
+    ' ': '&nbsp;',
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#x27;',
+}
+
+_DATE_SALIENCY_RGB = '230,81,0'
+_LOC_SALIENCY_RGB = '123,31,162'
+_DOMINANT_DELTA_THRESHOLD = 0.04
+
+
 def _escape_char(ch: str) -> str:
   """Escapes a single character for HTML display, preserving spaces as &nbsp;."""
-  return '&nbsp;' if ch == ' ' else html.escape(ch)
+  return _CHAR_ESCAPE_MAP.get(ch, ch)
 
 
 def _saliency_alpha(score: float) -> float:
@@ -318,9 +329,7 @@ def _load_location_coordinates() -> dict[str, tuple[float, float]]:
       lat = item.get('lat')
       lng = item.get('lng')
       if name and lat is not None and lng is not None:
-        point = (float(lat), float(lng))
-        coords[name.lower()] = point
-        coords[name] = point
+        coords[name.lower()] = (float(lat), float(lng))
   return coords
 
 
@@ -330,7 +339,7 @@ def _load_proper_names() -> set[str]:
   path = os.path.join(_REFERENCES_DIR, 'led-proper-names.txt')
   try:
     with open(path, 'r', encoding='utf-8') as f:
-      return {w for line in f if len(w := line.strip().lower()) >= 3}
+      return {w for w in f.read().lower().split() if len(w) >= 3}
   except FileNotFoundError:
     return set()
   except Exception as e:
@@ -412,6 +421,29 @@ def saliency_spans(
   return ''.join(parts)
 
 
+def _classify_epigraphic_token(
+    word: str, proper_names: set[str]
+) -> dict[str, str] | None:
+  """Classifies a normalized token against Greek/Latin lexicons and proper names."""
+  for lang, lexicon in _EPIGRAPHIC_LEXICONS:
+    entry = lexicon.get(word)
+    if entry is not None:
+      return {
+          'word': word,
+          'label': entry['label'],
+          'category': entry['cat'],
+          'lang': lang,
+      }
+  if len(word) >= 3 and word in proper_names:
+    return {
+        'word': word,
+        'label': f'Proper Name ({word.capitalize()})',
+        'category': 'Onomastic Entity',
+        'lang': 'latin',
+    }
+  return None
+
+
 def detect_epigraphic_entities(
     text: str, proper_names: set[str]
 ) -> list[dict[str, str]]:
@@ -420,29 +452,13 @@ def detect_epigraphic_entities(
   seen: set[str] = set()
 
   for match in _WORD_RE.finditer(text.lower()):
-    w = match.group(0)
-    if w in seen:
+    word = match.group(0)
+    if word in seen:
       continue
-    seen.add(w)
-    matched = False
-    for lang, lexicon in _EPIGRAPHIC_LEXICONS:
-      entry = lexicon.get(w)
-      if entry is not None:
-        results.append({
-            'word': w,
-            'label': entry['label'],
-            'category': entry['cat'],
-            'lang': lang,
-        })
-        matched = True
-        break
-    if not matched and len(w) >= 3 and w in proper_names:
-      results.append({
-          'word': w,
-          'label': f'Proper Name ({w.capitalize()})',
-          'category': 'Onomastic Entity',
-          'lang': 'latin',
-      })
+    seen.add(word)
+    entity = _classify_epigraphic_token(word, proper_names)
+    if entity is not None:
+      results.append(entity)
 
   return results
 
@@ -475,9 +491,20 @@ def project_embedding_2d(embedding: list[float] | None) -> tuple[float, float]:
   return (round(x, 2), round(y, 2))
 
 
+class _ExportSummary(NamedTuple):
+  top_loc: str
+  top_loc_score: float
+  top_year: Any
+  avg_year: Any
+  first_win: dict[str, Any]
+  top_pred: str
+  input_text: str
+  top_score: float
+
+
 def _extract_export_summary(
     data: dict[str, Any], empty_loc_default: str
-) -> dict[str, Any]:
+) -> _ExportSummary:
   """Extracts top attribution and restoration summary fields for scholarly exports."""
   attr = data.get('attribution') or {}
   locations = attr.get('locations')
@@ -489,30 +516,31 @@ def _extract_export_summary(
   )
   top_loc_score = top_loc_entry.get('score', 0.0) if top_loc_entry else 0.0
 
-  first_win = _first_restoration_window(data.get('restoration') or [])
+  first_win = _first_restoration_window(data.get('restoration'))
   predictions = first_win.get('predictions')
   top_score = predictions[0].get('score', 0.0) if predictions else 0.0
-  return {
-      'top_loc': top_loc,
-      'top_loc_score': top_loc_score,
-      'top_year': attr.get('top_year'),
-      'avg_year': attr.get('weighted_average_year'),
-      'first_win': first_win,
-      'top_pred': first_win.get('top_prediction', ''),
-      'input_text': first_win.get('input_text', ''),
-      'top_score': top_score,
-  }
+  return _ExportSummary(
+      top_loc=top_loc,
+      top_loc_score=top_loc_score,
+      top_year=attr.get('top_year'),
+      avg_year=attr.get('weighted_average_year'),
+      first_win=first_win,
+      top_pred=first_win.get('top_prediction', ''),
+      input_text=first_win.get('input_text', ''),
+      top_score=top_score,
+  )
 
 
 def generate_epidoc_xml(data: dict[str, Any]) -> str:
   """Generates valid TEI-EpiDoc XML representing the restored text and Leiden apparatus."""
   summary = _extract_export_summary(data, empty_loc_default='Unknown Provenance')
-  top_loc = summary['top_loc']
-  top_year = summary['top_year']
-  top_year_str = bce_ce(top_year) if top_year is not None else 'Undated'
-  top_pred = summary['top_pred']
-  restored_idx = set(_top_restored_indices(summary['first_win']))
-  top_score = summary['top_score']
+  top_loc = summary.top_loc
+  top_year_str = (
+      bce_ce(summary.top_year) if summary.top_year is not None else 'Undated'
+  )
+  top_pred = summary.top_pred
+  restored_idx = set(_top_restored_indices(summary.first_win))
+  top_score = summary.top_score
 
   epidoc_parts = []
   for is_restored, group in itertools.groupby(
@@ -574,7 +602,7 @@ def generate_epidoc_xml(data: dict[str, Any]) -> str:
 def generate_latex_apparatus(data: dict[str, Any]) -> str:
   """Generates LaTeX formatted critical apparatus for scholarly publications."""
   summary = _extract_export_summary(data, empty_loc_default='Unknown')
-  top_pred = summary['top_pred']
+  top_pred = summary.top_pred
   return f"""% Epigraphic Critical Apparatus (LaTeX)
 % Generated by Predicting The Past Epigraphic Intelligence
 
@@ -584,9 +612,9 @@ def generate_latex_apparatus(data: dict[str, Any]) -> str:
 \\end{{quote}}
 
 \\begin{{description}}
-  \\item[Provenance:] {_escape_latex(str(summary['top_loc']))} (Attribution Confidence: {summary['top_loc_score'] * 100:.1f}\\%)
-  \\item[Chronology:] {bce_ce(summary['top_year'])} (Weighted Mean: {bce_ce(summary['avg_year'])})
-  \\item[Epigraphic Apparatus:] \\textbf{{Query:}} \\texttt{{{_escape_latex(summary['input_text'])}}} $\\rightarrow$ \\textbf{{Hypothesis 1 (p={summary['top_score'] * 100:.2f}\\%):}} \\textit{{{_escape_latex(top_pred)}}}
+  \\item[Provenance:] {_escape_latex(str(summary.top_loc))} (Attribution Confidence: {summary.top_loc_score * 100:.1f}\\%)
+  \\item[Chronology:] {bce_ce(summary.top_year)} (Weighted Mean: {bce_ce(summary.avg_year)})
+  \\item[Epigraphic Apparatus:] \\textbf{{Query:}} \\texttt{{{_escape_latex(summary.input_text)}}} $\\rightarrow$ \\textbf{{Hypothesis 1 (p={summary.top_score * 100:.2f}\\%):}} \\textit{{{_escape_latex(top_pred)}}}
 \\end{{description}}"""
 
 
@@ -687,19 +715,14 @@ def _render_svg_map_fallback(
   """
 
 
-def render_map_section(
+def _collect_map_markers(
     attr: dict[str, Any] | None,
-    ctx_list: list[dict[str, Any]] | None,
-    google_maps_api_key: str = '',
-) -> str:
-  """Renders the 4D Multi-Tier Mediterranean map section with geodesic network arcs and epoch filter."""
-  valid_ctx = _normalize_ctx_list(ctx_list)
-  if not attr and not valid_ctx:
-    return ''
-
+    valid_ctx: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], tuple[float, float] | None]:
+  """Collects provenance and parallel inscription map markers with coordinates."""
   coords_lookup = _load_location_coordinates()
-  markers = []
-  rank1_coords = None
+  markers: list[dict[str, Any]] = []
+  rank1_coords: tuple[float, float] | None = None
 
   if attr and 'locations' in attr:
     for rank, loc in enumerate(attr.get('locations', [])[:10], 1):
@@ -719,11 +742,10 @@ def render_map_section(
       })
 
   for ctx in valid_ctx:
-    loc_names = ctx.get('location_names', [])
     ids = ctx.get('ids', [])
     date_mins = ctx.get('date_min', [])
     date_maxs = ctx.get('date_max', [])
-    for i, lname in enumerate(loc_names):
+    for i, lname in enumerate(ctx.get('location_names', [])):
       if not lname:
         continue
       coords = coords_lookup.get(lname.lower())
@@ -741,6 +763,261 @@ def render_map_section(
           'date_max': date_maxs[i] if i < len(date_maxs) else None,
       })
 
+  return markers, rank1_coords
+
+
+_GMAPS_ENGINE_JS = """        var gmapInstance = null;
+        var gmapOverlays = [];
+        var gmapInfoWindow = null;
+        window.gm_authFailure = showSvgMapFallback;
+
+        function getGmapsStyles(isDark) {
+          if (!isDark) return [];
+          return [
+            { elementType: 'geometry', stylers: [{ color: '#212121' }] },
+            { elementType: 'labels.text.stroke', stylers: [{ color: '#212121' }] },
+            { elementType: 'labels.text.fill', stylers: [{ color: '#9e9e9e' }] },
+            { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#0d1b2a' }] }
+          ];
+        }
+
+        function renderGoogleMarkersAndArcs() {
+          if (!gmapInstance || typeof google === 'undefined' || !google.maps) return;
+
+          gmapOverlays.forEach(function(o) { o.setMap(null); });
+          gmapOverlays = [];
+
+          var bounds = new google.maps.LatLngBounds();
+          var hasPoints = false;
+
+          markersData.forEach(function(m) {
+            if (!isMarkerInEpoch(m)) return;
+
+            var pos = { lat: m.lat, lng: m.lng };
+            bounds.extend(pos);
+            hasPoints = true;
+            var popupHtml = formatMarkerPopup(m);
+
+            if (m.type === 'provenance') {
+              var radius = Math.max(8, Math.min(26, (m.score || 10) * 0.55 + 8));
+              var marker = new google.maps.Marker({
+                position: pos,
+                map: gmapInstance,
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: radius,
+                  fillColor: m.rank === 1 ? '#e53935' : '#fb8c00',
+                  fillOpacity: 0.85,
+                  strokeColor: '#ffffff',
+                  strokeWeight: 2
+                }
+              });
+              marker.addListener('click', function() {
+                gmapInfoWindow.setContent(popupHtml);
+                gmapInfoWindow.open(gmapInstance, marker);
+              });
+              if (m.rank === 1) {
+                gmapInfoWindow.setContent(popupHtml);
+                gmapInfoWindow.open(gmapInstance, marker);
+              }
+              gmapOverlays.push(marker);
+            } else {
+              var pMarker = new google.maps.Marker({
+                position: pos,
+                map: gmapInstance,
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: 6,
+                  fillColor: '#1e88e5',
+                  fillOpacity: 0.85,
+                  strokeColor: '#ffffff',
+                  strokeWeight: 1.5
+                }
+              });
+              pMarker.addListener('click', function() {
+                gmapInfoWindow.setContent(popupHtml);
+                gmapInfoWindow.open(gmapInstance, pMarker);
+              });
+              gmapOverlays.push(pMarker);
+
+              if (rank1Marker) {
+                var curve = createCurvePoints(rank1Marker.lat, rank1Marker.lng, m.lat, m.lng).map(function(pt) {
+                  return { lat: pt[0], lng: pt[1] };
+                });
+                var arc = new google.maps.Polyline({
+                  path: curve,
+                  geodesic: false,
+                  strokeColor: '#1e88e5',
+                  strokeOpacity: 0.65,
+                  strokeWeight: 2,
+                  map: gmapInstance
+                });
+                gmapOverlays.push(arc);
+              }
+            }
+          });
+
+          if (hasPoints && !gmapInstance._userPanned) {
+            gmapInstance.fitBounds(bounds);
+          }
+        }
+
+        window.initGoogleMap = function() {
+          var mapDiv = document.getElementById('map');
+          if (!mapDiv || typeof google === 'undefined' || !google.maps) {
+            showSvgMapFallback();
+            return;
+          }
+          try {
+            var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+            gmapInstance = new google.maps.Map(mapDiv, {
+              center: { lat: 38.5, lng: 18.0 },
+              zoom: 5,
+              styles: getGmapsStyles(isDark)
+            });
+            gmapInfoWindow = new google.maps.InfoWindow();
+            gmapInstance.addListener('dragstart', function() { gmapInstance._userPanned = true; });
+            gmapInstance.addListener('zoom_changed', function() {
+              if (gmapInstance._initializedBounds) gmapInstance._userPanned = true;
+            });
+            renderGoogleMarkersAndArcs();
+            gmapInstance._initializedBounds = true;
+          } catch (err) {
+            console.warn('Google Maps initialization failed, falling back to SVG vector map:', err);
+            showSvgMapFallback();
+          }
+        };
+
+        var renderActiveMap = renderGoogleMarkersAndArcs;
+
+        window.updateMapTheme = function(isDark) {
+          if (gmapInstance) {
+            gmapInstance.setOptions({ styles: getGmapsStyles(isDark) });
+          }
+        };"""
+
+
+_LEAFLET_ENGINE_JS = """        var leafletMapInstance = null;
+        var leafletTileLayer = null;
+        var leafletOverlays = [];
+
+        function getTileUrl(isDark) {
+          return isDark
+            ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+            : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}';
+        }
+
+        function renderLeafletMarkersAndArcs() {
+          if (!leafletMapInstance) return;
+
+          leafletOverlays.forEach(function(l) { leafletMapInstance.removeLayer(l); });
+          leafletOverlays = [];
+
+          var group = [];
+
+          markersData.forEach(function(m) {
+            if (!isMarkerInEpoch(m)) return;
+
+            var latLng = [m.lat, m.lng];
+            group.push(latLng);
+            var popupHtml = formatMarkerPopup(m);
+
+            if (m.type === 'provenance') {
+              var radius = Math.max(8, Math.min(32, (m.score || 10) * 0.75 + 8));
+              var circle = L.circleMarker(latLng, {
+                radius: radius,
+                fillColor: m.rank === 1 ? '#e53935' : '#fb8c00',
+                color: '#ffffff',
+                weight: 2,
+                opacity: 1,
+                fillOpacity: 0.85
+              }).addTo(leafletMapInstance);
+              circle.bindPopup(popupHtml);
+              if (m.rank === 1) circle.openPopup();
+              leafletOverlays.push(circle);
+            } else {
+              var pMarker = L.circleMarker(latLng, {
+                radius: 6,
+                fillColor: '#1e88e5',
+                color: '#ffffff',
+                weight: 1.5,
+                opacity: 1,
+                fillOpacity: 0.85
+              }).addTo(leafletMapInstance);
+              pMarker.bindPopup(popupHtml);
+              leafletOverlays.push(pMarker);
+
+              if (rank1Marker) {
+                var curve = createCurvePoints(rank1Marker.lat, rank1Marker.lng, m.lat, m.lng);
+                var arc = L.polyline(curve, {
+                  color: '#1e88e5',
+                  weight: 2,
+                  dashArray: '5, 5',
+                  opacity: 0.65
+                }).addTo(leafletMapInstance);
+                leafletOverlays.push(arc);
+              }
+            }
+          });
+
+          if (group.length > 0 && !leafletMapInstance._userPanned) {
+            leafletMapInstance.fitBounds(L.latLngBounds(group).pad(0.15));
+          }
+        }
+
+        function initLeafletMap() {
+          var mapDiv = document.getElementById('map');
+          if (!mapDiv || typeof L === 'undefined') {
+            showSvgMapFallback();
+            return;
+          }
+
+          try {
+            leafletMapInstance = L.map('map').setView([38.5, 18.0], 5);
+            var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+
+            leafletTileLayer = L.tileLayer(getTileUrl(isDark), {
+              attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, USGS',
+              maxZoom: 18
+            }).addTo(leafletMapInstance);
+
+            leafletMapInstance.on('dragstart zoomstart', function() {
+              leafletMapInstance._userPanned = true;
+            });
+
+            renderLeafletMarkersAndArcs();
+          } catch (err) {
+            console.warn('Leaflet initialization failed, falling back to SVG vector map:', err);
+            showSvgMapFallback();
+          }
+        }
+
+        var renderActiveMap = renderLeafletMarkersAndArcs;
+
+        window.updateMapTheme = function(isDark) {
+          if (leafletTileLayer) {
+            leafletTileLayer.setUrl(getTileUrl(isDark));
+          }
+        };
+
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', initLeafletMap);
+        } else {
+          initLeafletMap();
+        }"""
+
+
+def render_map_section(
+    attr: dict[str, Any] | None,
+    ctx_list: list[dict[str, Any]] | None,
+    google_maps_api_key: str = '',
+) -> str:
+  """Renders the 4D Multi-Tier Mediterranean map section with geodesic network arcs and epoch filter."""
+  valid_ctx = _normalize_ctx_list(ctx_list)
+  if not attr and not valid_ctx:
+    return ''
+
+  markers, rank1_coords = _collect_map_markers(attr, valid_ctx)
   markers_json = _safe_json_for_script(markers)
   stripped_key = google_maps_api_key.strip()
   has_gmaps = bool(stripped_key)
@@ -749,6 +1026,7 @@ def render_map_section(
       if has_gmaps
       else '4D Epigraphic Spatial Network'
   )
+  engine_js = _GMAPS_ENGINE_JS if has_gmaps else _LEAFLET_ENGINE_JS
 
   svg_fallback_html = _render_svg_map_fallback(markers, rank1_coords)
   epoch_chips_html = '\n        '.join(
@@ -795,17 +1073,9 @@ def render_map_section(
     <script>
       (function() {{
         var markersData = {markers_json};
-        var hasGmapsKey = {str(has_gmaps).lower()};
         var rank1Marker = markersData.find(function(m) {{ return m.type === 'provenance' && m.rank === 1; }}) || null;
-        var gmapInstance = null;
-        var gmapOverlays = [];
-        var gmapInfoWindow = null;
-        var leafletMapInstance = null;
-        var leafletTileLayer = null;
-        var leafletOverlays = [];
-
-        window.currentEpochMin = -800;
-        window.currentEpochMax = 800;
+        var currentEpochMin = -800;
+        var currentEpochMax = 800;
 
         function escapeHtml(str) {{
           return String(str == null ? '' : str)
@@ -822,7 +1092,7 @@ def render_map_section(
           }}
           var dMin = m.date_min !== null ? m.date_min : -800;
           var dMax = m.date_max !== null ? m.date_max : 800;
-          return dMax >= window.currentEpochMin && dMin <= window.currentEpochMax;
+          return dMax >= currentEpochMin && dMin <= currentEpochMax;
         }}
 
         function showSvgMapFallback() {{
@@ -832,33 +1102,19 @@ def render_map_section(
           if (fallback) fallback.style.display = 'block';
         }}
         window.showSvgMapFallback = showSvgMapFallback;
-        window.gm_authFailure = showSvgMapFallback;
-
-        function getGmapsStyles(isDark) {{
-          if (!isDark) return [];
-          return [
-            {{ elementType: 'geometry', stylers: [{{ color: '#212121' }}] }},
-            {{ elementType: 'labels.text.stroke', stylers: [{{ color: '#212121' }}] }},
-            {{ elementType: 'labels.text.fill', stylers: [{{ color: '#9e9e9e' }}] }},
-            {{ featureType: 'water', elementType: 'geometry', stylers: [{{ color: '#0d1b2a' }}] }}
-          ];
-        }}
-
-        function getTileUrl(isDark) {{
-          return isDark 
-            ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}'
-            : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}';
-        }}
 
         function createCurvePoints(lat1, lng1, lat2, lng2) {{
           var points = [];
           var steps = 25;
           var midLat = (lat1 + lat2) / 2 + Math.abs(lng2 - lng1) * 0.15;
           var midLng = (lng1 + lng2) / 2;
-          for (var t = 0; t <= 1; t += 1 / steps) {{
-            var lat = (1 - t) * (1 - t) * lat1 + 2 * (1 - t) * t * midLat + t * t * lat2;
-            var lng = (1 - t) * (1 - t) * lng1 + 2 * (1 - t) * t * midLng + t * t * lng2;
-            points.push([lat, lng]);
+          for (var i = 0; i <= steps; i++) {{
+            var t = i / steps;
+            var u = 1 - t;
+            points.push([
+              u * u * lat1 + 2 * u * t * midLat + t * t * lat2,
+              u * u * lng1 + 2 * u * t * midLng + t * t * lng2
+            ]);
           }}
           return points;
         }}
@@ -874,201 +1130,11 @@ def render_map_section(
           return '<strong>' + escapeHtml(m.name) + '</strong><br>Coordinates: ' + m.lat.toFixed(4) + ', ' + m.lng.toFixed(4);
         }}
 
-        function renderGoogleMarkersAndArcs() {{
-          if (!gmapInstance || typeof google === 'undefined' || !google.maps) return;
-
-          gmapOverlays.forEach(function(o) {{ o.setMap(null); }});
-          gmapOverlays = [];
-
-          var bounds = new google.maps.LatLngBounds();
-          var hasPoints = false;
-
-          markersData.forEach(function(m) {{
-            if (!isMarkerInEpoch(m)) return;
-
-            var pos = {{ lat: m.lat, lng: m.lng }};
-            bounds.extend(pos);
-            hasPoints = true;
-            var popupHtml = formatMarkerPopup(m);
-
-            if (m.type === 'provenance') {{
-              var radius = Math.max(8, Math.min(26, (m.score || 10) * 0.55 + 8));
-              var marker = new google.maps.Marker({{
-                position: pos,
-                map: gmapInstance,
-                icon: {{
-                  path: google.maps.SymbolPath.CIRCLE,
-                  scale: radius,
-                  fillColor: m.rank === 1 ? '#e53935' : '#fb8c00',
-                  fillOpacity: 0.85,
-                  strokeColor: '#ffffff',
-                  strokeWeight: 2
-                }}
-              }});
-              marker.addListener('click', function() {{
-                gmapInfoWindow.setContent(popupHtml);
-                gmapInfoWindow.open(gmapInstance, marker);
-              }});
-              if (m.rank === 1) {{
-                gmapInfoWindow.setContent(popupHtml);
-                gmapInfoWindow.open(gmapInstance, marker);
-              }}
-              gmapOverlays.push(marker);
-            }} else {{
-              var pMarker = new google.maps.Marker({{
-                position: pos,
-                map: gmapInstance,
-                icon: {{
-                  path: google.maps.SymbolPath.CIRCLE,
-                  scale: 6,
-                  fillColor: '#1e88e5',
-                  fillOpacity: 0.85,
-                  strokeColor: '#ffffff',
-                  strokeWeight: 1.5
-                }}
-              }});
-              pMarker.addListener('click', function() {{
-                gmapInfoWindow.setContent(popupHtml);
-                gmapInfoWindow.open(gmapInstance, pMarker);
-              }});
-              gmapOverlays.push(pMarker);
-
-              if (rank1Marker) {{
-                var curve = createCurvePoints(rank1Marker.lat, rank1Marker.lng, m.lat, m.lng).map(function(pt) {{
-                  return {{ lat: pt[0], lng: pt[1] }};
-                }});
-                var arc = new google.maps.Polyline({{
-                  path: curve,
-                  geodesic: false,
-                  strokeColor: '#1e88e5',
-                  strokeOpacity: 0.65,
-                  strokeWeight: 2,
-                  map: gmapInstance
-                }});
-                gmapOverlays.push(arc);
-              }}
-            }}
-          }});
-
-          if (hasPoints && !gmapInstance._userPanned) {{
-            gmapInstance.fitBounds(bounds);
-          }}
-        }}
-
-        window.initGoogleMap = function() {{
-          var mapDiv = document.getElementById('map');
-          if (!mapDiv || typeof google === 'undefined' || !google.maps) {{
-            showSvgMapFallback();
-            return;
-          }}
-          try {{
-            var isDark = document.body.classList.contains('dark-theme');
-            gmapInstance = new google.maps.Map(mapDiv, {{
-              center: {{ lat: 38.5, lng: 18.0 }},
-              zoom: 5,
-              styles: getGmapsStyles(isDark)
-            }});
-            gmapInfoWindow = new google.maps.InfoWindow();
-            gmapInstance.addListener('dragstart', function() {{ gmapInstance._userPanned = true; }});
-            gmapInstance.addListener('zoom_changed', function() {{
-              if (gmapInstance._initializedBounds) gmapInstance._userPanned = true;
-            }});
-            renderGoogleMarkersAndArcs();
-            gmapInstance._initializedBounds = true;
-          }} catch (err) {{
-            console.warn('Google Maps initialization failed, falling back to SVG vector map:', err);
-            showSvgMapFallback();
-          }}
-        }};
-
-        function renderLeafletMarkersAndArcs() {{
-          if (!leafletMapInstance) return;
-
-          leafletOverlays.forEach(function(l) {{ leafletMapInstance.removeLayer(l); }});
-          leafletOverlays = [];
-
-          var group = [];
-
-          markersData.forEach(function(m) {{
-            if (!isMarkerInEpoch(m)) return;
-
-            var latLng = [m.lat, m.lng];
-            group.push(latLng);
-            var popupHtml = formatMarkerPopup(m);
-
-            if (m.type === 'provenance') {{
-              var radius = Math.max(8, Math.min(32, (m.score || 10) * 0.75 + 8));
-              var circle = L.circleMarker(latLng, {{
-                radius: radius,
-                fillColor: m.rank === 1 ? '#e53935' : '#fb8c00',
-                color: '#ffffff',
-                weight: 2,
-                opacity: 1,
-                fillOpacity: 0.85
-              }}).addTo(leafletMapInstance);
-              circle.bindPopup(popupHtml);
-              if (m.rank === 1) circle.openPopup();
-              leafletOverlays.push(circle);
-            }} else {{
-              var pMarker = L.circleMarker(latLng, {{
-                radius: 6,
-                fillColor: '#1e88e5',
-                color: '#ffffff',
-                weight: 1.5,
-                opacity: 1,
-                fillOpacity: 0.85
-              }}).addTo(leafletMapInstance);
-              pMarker.bindPopup(popupHtml);
-              leafletOverlays.push(pMarker);
-
-              if (rank1Marker) {{
-                var curve = createCurvePoints(rank1Marker.lat, rank1Marker.lng, m.lat, m.lng);
-                var arc = L.polyline(curve, {{
-                  color: '#1e88e5',
-                  weight: 2,
-                  dashArray: '5, 5',
-                  opacity: 0.65
-                }}).addTo(leafletMapInstance);
-                leafletOverlays.push(arc);
-              }}
-            }}
-          }});
-
-          if (group.length > 0 && !leafletMapInstance._userPanned) {{
-            leafletMapInstance.fitBounds(L.latLngBounds(group).pad(0.15));
-          }}
-        }}
-
-        function initLeafletMap() {{
-          var mapDiv = document.getElementById('map');
-          if (!mapDiv || typeof L === 'undefined') {{
-            showSvgMapFallback();
-            return;
-          }}
-
-          try {{
-            leafletMapInstance = L.map('map').setView([38.5, 18.0], 5);
-            var isDark = document.body.classList.contains('dark-theme');
-
-            leafletTileLayer = L.tileLayer(getTileUrl(isDark), {{
-              attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, USGS',
-              maxZoom: 18
-            }}).addTo(leafletMapInstance);
-
-            leafletMapInstance.on('dragstart zoomstart', function() {{
-              leafletMapInstance._userPanned = true;
-            }});
-
-            renderLeafletMarkersAndArcs();
-          }} catch (err) {{
-            console.warn('Leaflet initialization failed, falling back to SVG vector map:', err);
-            showSvgMapFallback();
-          }}
-        }}
+{engine_js}
 
         window.setEpochFilter = function(btn, minYr, maxYr, label) {{
-          window.currentEpochMin = minYr;
-          window.currentEpochMax = maxYr;
+          currentEpochMin = minYr;
+          currentEpochMax = maxYr;
           var disp = document.getElementById('epochFilterDisplay');
           if (disp) disp.textContent = label;
 
@@ -1079,26 +1145,8 @@ def render_map_section(
             btn.classList.add('active');
           }}
 
-          renderLeafletMarkersAndArcs();
-          renderGoogleMarkersAndArcs();
+          renderActiveMap();
         }};
-
-        window.updateMapTheme = function(isDark) {{
-          if (leafletTileLayer) {{
-            leafletTileLayer.setUrl(getTileUrl(isDark));
-          }}
-          if (gmapInstance) {{
-            gmapInstance.setOptions({{ styles: getGmapsStyles(isDark) }});
-          }}
-        }};
-
-        if (!hasGmapsKey) {{
-          if (document.readyState === 'loading') {{
-            document.addEventListener('DOMContentLoaded', initLeafletMap);
-          }} else {{
-            initLeafletMap();
-          }}
-        }}
       }})();
     </script>
   </section>
@@ -1112,14 +1160,17 @@ def _render_driver_badges(
     empty_label: str,
 ) -> str:
   """Renders the top-4 attention driver badges for a saliency track."""
-  top_tokens = sorted(tokens, key=lambda x: x[score_key], reverse=True)[:4]
+  top_tokens = heapq.nlargest(4, tokens, key=operator.itemgetter(score_key))
   badges = ''.join(
       f'<span class="badge {badge_class}" style="margin-right:6px;">'
       f'{html.escape(t["token"].capitalize())} ({t[score_key]:.2f})</span>'
       for t in top_tokens
       if t[score_key] > 0.05
   )
-  return badges or f'<span class="text-muted" style="font-size:12px;">{empty_label}</span>'
+  return (
+      badges
+      or f'<span style="font-size:12px;color:var(--text-muted);">{empty_label}</span>'
+  )
 
 
 def render_bivariate_saliency_matrix(attr: dict[str, Any] | None) -> str:
@@ -1134,26 +1185,26 @@ def render_bivariate_saliency_matrix(attr: dict[str, Any] | None) -> str:
   if not date_sal and not loc_sal:
     return ''
 
-  date_spans = saliency_spans(input_text, date_sal, color_rgb='230,81,0')
-  loc_spans = saliency_spans(input_text, loc_sal, color_rgb='123,31,162')
+  date_spans = saliency_spans(input_text, date_sal, color_rgb=_DATE_SALIENCY_RGB)
+  loc_spans = saliency_spans(input_text, loc_sal, color_rgb=_LOC_SALIENCY_RGB)
 
   dominant_spans = []
   for i, ch in enumerate(input_text):
-    ds = date_sal[i] if i < len(date_sal) else 0.0
-    ls = loc_sal[i] if i < len(loc_sal) else 0.0
-    delta = ds - ls
+    date_score = date_sal[i] if i < len(date_sal) else 0.0
+    loc_score = loc_sal[i] if i < len(loc_sal) else 0.0
+    delta = date_score - loc_score
     safe = _escape_char(ch)
-    if delta > 0.04:
-      alpha = min(0.85, max(0.2, ds * 1.6))
+    if abs(delta) > _DOMINANT_DELTA_THRESHOLD:
+      if delta > 0:
+        rgb, dominant_score = _DATE_SALIENCY_RGB, date_score
+        title = f'Chronological Driver (Date +{delta:.3f})'
+      else:
+        rgb, dominant_score = _LOC_SALIENCY_RGB, loc_score
+        title = f'Geographical Driver (Location +{-delta:.3f})'
+      alpha = min(0.85, max(0.2, dominant_score * 1.6))
       dominant_spans.append(
-          f'<span style="background:rgba(230,81,0,{alpha:.2f});font-weight:500;padding:1px 0;" '
-          f'title="Chronological Driver (Date +{delta:.3f})">{safe}</span>'
-      )
-    elif delta < -0.04:
-      alpha = min(0.85, max(0.2, ls * 1.6))
-      dominant_spans.append(
-          f'<span style="background:rgba(123,31,162,{alpha:.2f});font-weight:500;padding:1px 0;" '
-          f'title="Geographical Driver (Location +{-delta:.3f})">{safe}</span>'
+          f'<span style="background:rgba({rgb},{alpha:.2f});font-weight:500;padding:1px 0;" '
+          f'title="{title}">{safe}</span>'
       )
     else:
       dominant_spans.append(
@@ -1161,30 +1212,34 @@ def render_bivariate_saliency_matrix(attr: dict[str, Any] | None) -> str:
       )
 
   # Token-level Driver Analysis (exact word-boundary spans, no substring bleed)
-  token_acc: dict[str, tuple[list[float], list[float]]] = {}
+  token_acc: dict[str, list[float]] = {}
   for match in _WORD_RE.finditer(input_text.lower()):
     tok = match.group(0)
     if len(tok) < 3:
       continue
-    d_list, l_list = token_acc.setdefault(tok, ([], []))
+    acc = token_acc.setdefault(tok, [0.0, 0.0, 0.0, 0.0])
     start, end = match.start(), match.end()
-    d_list.extend(date_sal[start:end])
-    l_list.extend(loc_sal[start:end])
+    d_slice = date_sal[start:end]
+    l_slice = loc_sal[start:end]
+    acc[0] += sum(d_slice)
+    acc[1] += len(d_slice)
+    acc[2] += sum(l_slice)
+    acc[3] += len(l_slice)
 
-  uniq_tokens = [
+  token_scores = [
       {
           'token': tok,
-          'date_score': sum(d_list) / len(d_list) if d_list else 0.0,
-          'loc_score': sum(l_list) / len(l_list) if l_list else 0.0,
+          'date_score': d_sum / d_cnt if d_cnt else 0.0,
+          'loc_score': l_sum / l_cnt if l_cnt else 0.0,
       }
-      for tok, (d_list, l_list) in token_acc.items()
+      for tok, (d_sum, d_cnt, l_sum, l_cnt) in token_acc.items()
   ]
 
   date_badges = _render_driver_badges(
-      uniq_tokens, 'date_score', 'badge-date', 'Diffuse Chronological Attention'
+      token_scores, 'date_score', 'badge-date', 'Diffuse Chronological Attention'
   )
   loc_badges = _render_driver_badges(
-      uniq_tokens, 'loc_score', 'badge-loc', 'Diffuse Geographical Attention'
+      token_scores, 'loc_score', 'badge-loc', 'Diffuse Geographical Attention'
   )
 
   return f"""
@@ -1335,7 +1390,7 @@ def render_attribution_section(attr: dict[str, Any] | None) -> str:
           var canvas = document.getElementById('chronoCanvas');
           if (!canvas) return;
           var ctx = canvas.getContext('2d');
-          var isDark = document.body.classList.contains('dark-theme');
+          var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
           var w = canvas.width;
           var h = canvas.height;
           var padding = {{ top: 30, right: 30, bottom: 40, left: 50 }};
@@ -1496,113 +1551,87 @@ def render_stone_simulator(
     </div>
 
     <script>
-      function updateStoneLighting(deg) {{
-        document.getElementById('angleVal').innerHTML = deg + '&deg;';
-        var rad = deg * (Math.PI / 180);
-        var x = Math.round(Math.cos(rad) * 4);
-        var y = Math.round(Math.sin(rad) * 4);
-        var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), -' + (x/2) + 'px -' + (y/2) + 'px 2px rgba(255,255,255,0.25)';
-        var stone = document.getElementById('epigraphicStone');
-        if (stone) {{
-          stone.style.setProperty('--stone-shadow', shadow);
-        }}
-      }}
+      (function() {{
+        var angleValEl = null;
+        var stoneEl = null;
+        var rubricToggleEl = null;
+        var lastShadow = '';
 
-      function updateStoneMaterial(mat) {{
-        var stone = document.getElementById('epigraphicStone');
-        if (!stone) return;
-        stone.className = 'stone-slab mat-' + mat;
-        if (document.getElementById('rubricToggle').checked) {{
-          stone.classList.add('stone-rubricated');
+        function getStone() {{
+          return stoneEl || (stoneEl = document.getElementById('epigraphicStone'));
         }}
-      }}
 
-      function toggleRubrication(enabled) {{
-        var stone = document.getElementById('epigraphicStone');
-        if (!stone) return;
-        if (enabled) {{
-          stone.classList.add('stone-rubricated');
-        }} else {{
-          stone.classList.remove('stone-rubricated');
-        }}
-      }}
+        window.updateStoneLighting = function(deg) {{
+          if (!angleValEl) angleValEl = document.getElementById('angleVal');
+          if (angleValEl) angleValEl.textContent = deg + '\\u00B0';
+          var rad = deg * (Math.PI / 180);
+          var x = Math.round(Math.cos(rad) * 4);
+          var y = Math.round(Math.sin(rad) * 4);
+          var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), -' + (x/2) + 'px -' + (y/2) + 'px 2px rgba(255,255,255,0.25)';
+          if (shadow === lastShadow) return;
+          lastShadow = shadow;
+          var stone = getStone();
+          if (stone) {{
+            stone.style.setProperty('--stone-shadow', shadow);
+          }}
+        }};
+
+        window.toggleRubrication = function(enabled) {{
+          var stone = getStone();
+          if (stone) {{
+            stone.classList.toggle('stone-rubricated', Boolean(enabled));
+          }}
+        }};
+
+        window.updateStoneMaterial = function(mat) {{
+          var stone = getStone();
+          if (!stone) return;
+          stone.className = 'stone-slab mat-' + mat;
+          if (!rubricToggleEl) rubricToggleEl = document.getElementById('rubricToggle');
+          if (rubricToggleEl && rubricToggleEl.checked) {{
+            window.toggleRubrication(true);
+          }}
+        }};
+      }})();
     </script>
   </section>
   """
 
 
-def render_restoration_window(
-    restore_data: dict[str, Any] | None,
-    proper_names: set[str],
-    window_idx: int | None = None,
-) -> str:
-  """Renders a single restoration window with hypotheses, entity, and formula detection."""
-  if not restore_data:
-    return ''
-
-  missing = set(restore_data.get('missing', []))
-  input_text = restore_data.get('input_text', '')
-
-  input_chars = ''.join(
-      f'<span class="pred-missing">{_escape_char(ch)}</span>'
-      if i in missing
+def _highlight_indices(text: str, indices: set[int], css_class: str) -> str:
+  """Escapes text characters, wrapping positions in `indices` with `css_class`."""
+  return ''.join(
+      f'<span class="{css_class}">{_escape_char(ch)}</span>'
+      if i in indices
       else _escape_char(ch)
-      for i, ch in enumerate(input_text)
+      for i, ch in enumerate(text)
   )
 
-  pred_rows = []
-  detected_entities_summary: dict[str, dict[str, str]] = {}
 
-  for idx, pred in enumerate(restore_data.get('predictions', [])[:15]):
-    restored = set(pred.get('restored', []))
-    score = pred.get('score', 0.0)
-    text = pred.get('text', '')
-
-    badge_parts = []
-    for ent in detect_epigraphic_entities(text, proper_names):
-      detected_entities_summary[ent['word']] = ent
-      badge_cls = (
-          'badge-formula'
-          if 'Formula' in ent['category'] or 'Magistracy' in ent['category']
-          else 'badge-entity'
-      )
-      badge_parts.append(
-          f'<span class="badge {badge_cls}" '
-          f'title="{html.escape(ent["category"])}: {html.escape(ent["label"])}">'
-          f'{html.escape(ent["label"])}</span> '
-      )
-
-    chars = ''.join(
-        f'<span class="pred-restored">{_escape_char(ch)}</span>'
-        if i in restored
-        else _escape_char(ch)
-        for i, ch in enumerate(text)
-    )
-
-    pred_rows.append(f"""
-      <tr>
-        <td class="header header-rank">Hypothesis {idx+1}</td>
-        <td class="header header-score">{score*100:.2f}%</td>
-        <td class="mono-text">{chars}</td>
-        <td class="entity-col">{''.join(badge_parts)}</td>
-      </tr>""")
-
-  entity_banner = ''
-  if detected_entities_summary:
-    items_list = [
-        f'<strong>{html.escape(w.capitalize())}</strong> ({html.escape(ent["label"])})'
-        for w, ent in sorted(detected_entities_summary.items())
-    ]
-    entity_banner = f"""
+def _render_entity_banner(detected_entities: dict[str, dict[str, str]]) -> str:
+  """Renders the summary banner for detected epigraphic entities and formulas."""
+  if not detected_entities:
+    return ''
+  items_list = [
+      f'<strong>{html.escape(w.capitalize())}</strong> ({html.escape(ent["label"])})'
+      for w, ent in sorted(detected_entities.items())
+  ]
+  return f"""
     <div class="entity-alert">
       <strong>Identified Epigraphic Entities &amp; Formulas:</strong> {', '.join(items_list)}
       <span class="desc" style="display:block;margin-top:4px;">Restored hypotheses match known historical magistracies, deity dedications, civic formulas, and proper names.</span>
     </div>"""
 
+
+def _render_restoration_saliency_table(
+    prediction_saliency: list[dict[str, Any]],
+) -> str:
+  """Renders the step-by-step restoration saliency heatmap table."""
+  if not prediction_saliency:
+    return ''
+
   sal_rows = []
-  for step_num, sal_entry in enumerate(
-      restore_data.get('prediction_saliency', [])
-  ):
+  for step_num, sal_entry in enumerate(prediction_saliency, 1):
     sal_text = sal_entry.get('text', '')
     restored_idx = sal_entry.get('restored_idx', -1)
     sal_values = sal_entry.get('saliency', [])
@@ -1626,14 +1655,12 @@ def render_restoration_window(
 
     sal_rows.append(f"""
       <tr>
-        <td class="header header-rank">Step {step_num + 1}</td>
-        <td class="header header-score"><code>{html.escape(predicted_char)}</code></td>
+        <td class="header-rank">Step {step_num}</td>
+        <td class="header-score"><code>{html.escape(predicted_char)}</code></td>
         <td class="mono-text">{''.join(step_char_parts)}</td>
       </tr>""")
 
-  sal_section = ''
-  if sal_rows:
-    sal_section = f"""
+  return f"""
     <div class="saliency-subblock">
       <h4>Step-by-Step Restoration Saliency Map</h4>
       <p class="desc">Sequential per-character attention during greedy beam expansion. Green highlight denotes predicted position.</p>
@@ -1650,6 +1677,58 @@ def render_restoration_window(
         </table>
       </div>
     </div>"""
+
+
+def render_restoration_window(
+    restore_data: dict[str, Any] | None,
+    proper_names: set[str],
+    window_idx: int | None = None,
+) -> str:
+  """Renders a single restoration window with hypotheses, entity, and formula detection."""
+  if not restore_data:
+    return ''
+
+  input_chars = _highlight_indices(
+      restore_data.get('input_text', ''),
+      set(restore_data.get('missing', [])),
+      'pred-missing',
+  )
+
+  pred_rows = []
+  detected_entities: dict[str, dict[str, str]] = {}
+
+  for idx, pred in enumerate(restore_data.get('predictions', [])[:15], 1):
+    restored = set(pred.get('restored', []))
+    score = pred.get('score', 0.0)
+    text = pred.get('text', '')
+
+    badge_parts = []
+    for ent in detect_epigraphic_entities(text, proper_names):
+      detected_entities[ent['word']] = ent
+      badge_cls = (
+          'badge-formula'
+          if 'Formula' in ent['category'] or 'Magistracy' in ent['category']
+          else 'badge-entity'
+      )
+      badge_parts.append(
+          f'<span class="badge {badge_cls}" '
+          f'title="{html.escape(ent["category"])}: {html.escape(ent["label"])}">'
+          f'{html.escape(ent["label"])}</span> '
+      )
+
+    chars = _highlight_indices(text, restored, 'pred-restored')
+    pred_rows.append(f"""
+      <tr>
+        <td class="header-rank">Hypothesis {idx}</td>
+        <td class="header-score">{score*100:.2f}%</td>
+        <td class="mono-text">{chars}</td>
+        <td class="entity-col">{''.join(badge_parts)}</td>
+      </tr>""")
+
+  entity_banner = _render_entity_banner(detected_entities)
+  sal_section = _render_restoration_saliency_table(
+      restore_data.get('prediction_saliency', [])
+  )
 
   title_suffix = (
       f' (Window {window_idx + 1})' if window_idx is not None else ''
@@ -1670,7 +1749,7 @@ def render_restoration_window(
           </thead>
           <tbody>
             <tr>
-              <td colspan="2" class="header header-input">Input Query:</td>
+              <td colspan="2" class="header-input">Input Query:</td>
               <td class="mono-text" colspan="2">{input_chars}</td>
             </tr>
             {''.join(pred_rows)}
@@ -1679,6 +1758,15 @@ def render_restoration_window(
       </div>
       {sal_section}
     </div>"""
+
+
+def _windows_have_ascii_words(windows: list[dict[str, Any]]) -> bool:
+  """Returns True if any restoration hypothesis contains ASCII Latin letters."""
+  return any(
+      _ASCII_WORD_RE.search(pred.get('text', '').lower())
+      for win in windows
+      for pred in win.get('predictions', ())[:15]
+  )
 
 
 def render_restoration_section(restore_data: Any) -> str:
@@ -1690,17 +1778,20 @@ def render_restoration_section(restore_data: Any) -> str:
     indexed_windows = [(i, w) for i, w in enumerate(restore_data) if w]
     if not indexed_windows:
       return ''
-    proper_names = _load_proper_names()
+    proper_names = (
+        _load_proper_names()
+        if _windows_have_ascii_words([w for _, w in indexed_windows])
+        else set()
+    )
     html_content = ''.join(
         render_restoration_window(w, proper_names, window_idx=i)
         for i, w in indexed_windows
     )
   else:
-    proper_names = _load_proper_names()
+    proper_names = (
+        _load_proper_names() if _windows_have_ascii_words([restore_data]) else set()
+    )
     html_content = render_restoration_window(restore_data, proper_names)
-
-  if not html_content:
-    return ''
 
   return f"""
   <section class="card-section">
@@ -1743,10 +1834,89 @@ def _format_alt_ids(alt_dict: dict[str, Any]) -> str:
   return f"<div><strong>Concordance:</strong> {' | '.join(alt_items)}</div>"
 
 
+def _highlight_shared_tokens(
+    raw_text: str, query_tokens: set[str]
+) -> tuple[str, int]:
+  """Highlights tokens shared with `query_tokens` and returns (html, unique_count)."""
+  highlighted: list[str] = []
+  matched: set[str] = set()
+  for tok in raw_text.split():
+    clean_tok = _NON_WORD_RE.sub('', tok.lower())
+    if clean_tok in query_tokens:
+      matched.add(clean_tok)
+      highlighted.append(f'<mark class="shared-token">{html.escape(tok)}</mark>')
+    else:
+      highlighted.append(html.escape(tok))
+  return ' '.join(highlighted), len(matched)
+
+
+def _render_concordance_card(
+    rec_id: Any,
+    raw_text: str,
+    query_tokens: set[str],
+    *,
+    window_tag: str,
+    loc_name: Any,
+    loc_id: Any,
+    d_min: int | None,
+    d_max: int | None,
+    score: float,
+    partner_link: Any,
+    alt_ids: Any,
+) -> str:
+  """Renders a single parallel inscription concordance card."""
+  card_text_html, matched_count = _highlight_shared_tokens(
+      raw_text, query_tokens
+  )
+  if loc_name:
+    province = str(loc_name)
+  elif loc_id is not None:
+    province = f'Region {loc_id}'
+  else:
+    province = 'Uncertain'
+
+  date_str = _format_date_range(d_min, d_max)
+  score_pct = score * 100
+
+  link_html = ''
+  if partner_link and _is_safe_http_url(str(partner_link)):
+    link_html = (
+        '<div><strong>External Repository:</strong> '
+        f'<a href="{html.escape(str(partner_link))}" target="_blank" '
+        'rel="noopener">View Inscription Record &rarr;</a></div>'
+    )
+
+  alt_html = (
+      _format_alt_ids(alt_ids)
+      if isinstance(alt_ids, dict) and alt_ids
+      else ''
+  )
+
+  return f"""
+        <div class="concordance-card">
+          <div class="card-top">
+            <span class="rec-id"><strong>{html.escape(str(rec_id))}</strong></span>
+            {window_tag}
+            <span class="sim-badge">{score_pct:.1f}% Match</span>
+          </div>
+          <p class="concordance-text">{card_text_html}</p>
+          <div class="card-meta">
+            <div><strong>Province:</strong> {html.escape(province)}</div>
+            <div><strong>Date Range:</strong> {date_str}</div>
+            <div><strong>Shared Lexical Stems:</strong> {matched_count} matching terms</div>
+            {alt_html}
+            {link_html}
+            <div class="score-track">
+              <div class="score-fill" style="width: {score_pct:.1f}%;"></div>
+            </div>
+          </div>
+        </div>"""
+
+
 def render_contextualization_section(
     ctx_data_list: list[dict[str, Any]] | None, query_text: str = ''
 ) -> str:
-  """Renders parallel inscriptions concordance cards with shared token highlighting and diff drawers."""
+  """Renders parallel inscriptions concordance cards with shared lexical stem highlighting."""
   if not ctx_data_list:
     return ''
 
@@ -1761,8 +1931,6 @@ def render_contextualization_section(
   }
 
   cards: list[str] = []
-  card_index = 0
-
   for win_idx, ctx_data in enumerate(raw_list):
     if not ctx_data:
       continue
@@ -1783,71 +1951,21 @@ def render_contextualization_section(
     )
 
     for i, rec_id in enumerate(ids):
-      raw_text = texts[i] if i < len(texts) else ''
-
-      highlighted_tokens = []
-      matched_tokens: set[str] = set()
-      for tok in raw_text.split():
-        clean_tok = _NON_WORD_RE.sub('', tok.lower())
-        if clean_tok in query_tokens:
-          matched_tokens.add(clean_tok)
-          highlighted_tokens.append(
-              f'<mark class="shared-token">{html.escape(tok)}</mark>'
+      cards.append(
+          _render_concordance_card(
+              rec_id,
+              texts[i] if i < len(texts) else '',
+              query_tokens,
+              window_tag=window_tag,
+              loc_name=loc_names[i] if i < len(loc_names) else None,
+              loc_id=loc_ids[i] if i < len(loc_ids) else None,
+              d_min=date_mins[i] if i < len(date_mins) else None,
+              d_max=date_maxs[i] if i < len(date_maxs) else None,
+              score=scores[i] if i < len(scores) else 0.0,
+              partner_link=partner_links[i] if i < len(partner_links) else None,
+              alt_ids=ids_alt[i] if i < len(ids_alt) else None,
           )
-        else:
-          highlighted_tokens.append(html.escape(tok))
-      card_text_html = ' '.join(highlighted_tokens)
-
-      province = ''
-      if i < len(loc_names) and loc_names[i]:
-        province = loc_names[i]
-      elif i < len(loc_ids) and loc_ids[i] is not None:
-        province = f'Region {loc_ids[i]}'
-
-      d_min = date_mins[i] if i < len(date_mins) else None
-      d_max = date_maxs[i] if i < len(date_maxs) else None
-      date_str = _format_date_range(d_min, d_max)
-
-      score_pct = (scores[i] if i < len(scores) else 0.0) * 100
-
-      link_html = ''
-      if (
-          i < len(partner_links)
-          and partner_links[i]
-          and _is_safe_http_url(str(partner_links[i]))
-      ):
-        link_html = (
-            '<div><strong>External Repository:</strong> '
-            f'<a href="{html.escape(str(partner_links[i]))}" target="_blank" '
-            'rel="noopener">View Inscription Record &rarr;</a></div>'
-        )
-
-      alt_html = (
-          _format_alt_ids(ids_alt[i])
-          if i < len(ids_alt) and isinstance(ids_alt[i], dict) and ids_alt[i]
-          else ''
       )
-
-      cards.append(f"""
-        <div class="concordance-card" id="card-{card_index}">
-          <div class="card-top">
-            <span class="rec-id"><strong>{html.escape(str(rec_id))}</strong></span>
-            {window_tag}
-            <span class="sim-badge">{score_pct:.1f}% Match</span>
-          </div>
-          <p class="concordance-text">{card_text_html}</p>
-          <div class="card-meta">
-            <div><strong>Province:</strong> {html.escape(province or 'Uncertain')}</div>
-            <div><strong>Date Range:</strong> {date_str}</div>
-            <div><strong>Shared Lexical Stems:</strong> {len(matched_tokens)} matching terms</div>
-            {alt_html}
-            {link_html}
-            <div class="score-track">
-              <div class="score-fill" style="width: {score_pct:.1f}%;"></div>
-            </div>
-          </div>
-        </div>""")
-      card_index += 1
 
   if not cards:
     return ''
@@ -1874,12 +1992,9 @@ def render_embedding_projection_section(
     return ''
 
   proj_x, proj_y = project_embedding_2d(embedding)
-  nearest_genre = min(
-      _GENRE_CLUSTERS,
-      key=lambda g: math.hypot(proj_x - g['x'], proj_y - g['y']),
-  )
-  min_dist = math.hypot(
-      proj_x - nearest_genre['x'], proj_y - nearest_genre['y']
+  min_dist, nearest_genre = min(
+      ((math.hypot(proj_x - g['x'], proj_y - g['y']), g) for g in _GENRE_CLUSTERS),
+      key=operator.itemgetter(0),
   )
   affinity_pct = max(
       5.0, min(98.0, 100.0 - (min_dist / nearest_genre['radius']) * 40.0)
@@ -1933,7 +2048,7 @@ def render_embedding_projection_section(
           var canvas = document.getElementById('embeddingCanvas');
           if (!canvas) return;
           var ctx = canvas.getContext('2d');
-          var isDark = document.body.classList.contains('dark-theme');
+          var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
           var w = canvas.width;
           var h = canvas.height;
 
@@ -1990,7 +2105,7 @@ def render_embedding_projection_section(
             ctx.fillText(g.name.split(' ')[0], gx, gy + 4);
           }});
 
-          // Draw Query Inscription Marker (Gold Pulsing)
+          // Draw Query Inscription Marker
           var qx = originX + projX * scale;
           var qy = originY - projY * scale;
 
@@ -2028,7 +2143,52 @@ def render_embedding_projection_section(
 _LEAFLET_HEAD_TAGS = """<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>"""
 
+_THEME_INIT_SCRIPT_JS = """  (function() {
+    var storageKey = 'ptp-dashboard-theme';
+    var mode = 'system';
+    try {
+      var saved = localStorage.getItem(storageKey);
+      if (saved === 'light' || saved === 'dark' || saved === 'system') {
+        mode = saved;
+      }
+    } catch (e) {}
+    var prefersDark = false;
+    try {
+      prefersDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    } catch (e) {}
+    var effective = mode;
+    if (mode === 'system') {
+      effective = prefersDark ? 'dark' : 'light';
+    }
+    document.documentElement.setAttribute('data-theme', effective);
+    document.documentElement.setAttribute('data-theme-mode', mode);
+  })();"""
+
+_THEME_MODES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        'themeBtnLight',
+        'light',
+        'Light theme',
+        '<circle cx="12" cy="12" r="4"></circle>'
+        '<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>',
+    ),
+    (
+        'themeBtnDark',
+        'dark',
+        'Dark theme',
+        '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>',
+    ),
+    (
+        'themeBtnSystem',
+        'system',
+        'System theme',
+        '<rect x="2" y="3" width="20" height="14" rx="2"></rect>'
+        '<path d="M8 21h8M12 17v4"></path>',
+    ),
+)
+
 _DASHBOARD_CSS = """  :root {
+    color-scheme: light;
     --primary: #1a237e;
     --bg: #f4f6f9;
     --surface: #ffffff;
@@ -2040,7 +2200,8 @@ _DASHBOARD_CSS = """  :root {
     --stone-shadow: 3px 3px 2px rgba(0,0,0,0.85), -1px -1px 2px rgba(255,255,255,0.25);
   }
 
-  body.dark-theme {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
     --primary: #7986cb;
     --bg: #121212;
     --surface: #1e1e1e;
@@ -2063,7 +2224,7 @@ _DASHBOARD_CSS = """  :root {
   }
   .container { max-width: 1200px; margin: 0 auto; }
 
-  /* Top Navigation & Minimalist Theme Toggle */
+  /* Top Navigation & 3-Way Theme Selector */
   header {
     background: var(--surface);
     border-radius: 8px;
@@ -2080,25 +2241,47 @@ _DASHBOARD_CSS = """  :root {
 
   .header-actions { display: flex; align-items: center; gap: 10px; }
 
-  /* Minimalist Theme Toggle (Icon Only) */
-  .theme-btn {
+  /* 3-Way Segmented Theme Selector (Icon Only) */
+  .theme-selector {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
     background: var(--subtle-bg);
     border: 1px solid var(--card-border);
-    color: var(--text);
-    width: 38px;
-    height: 38px;
-    border-radius: 50%;
+  }
+  .theme-selector-btn {
+    width: 30px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-muted);
     cursor: pointer;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: background 0.2s, transform 0.2s;
+    transition: background 0.18s, color 0.18s, box-shadow 0.18s;
   }
-  .theme-btn:hover {
+  .theme-selector-btn:hover {
+    color: var(--text);
     background: var(--card-border);
-    transform: scale(1.05);
   }
-  .theme-btn svg { width: 20px; height: 20px; fill: currentColor; }
+  .theme-selector-btn:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+  }
+  .theme-selector-btn[aria-pressed="true"] {
+    background: var(--primary);
+    color: #ffffff;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.16);
+  }
+  .theme-selector-btn svg {
+    display: block;
+    flex-shrink: 0;
+  }
 
   .action-btn {
     background: var(--subtle-bg);
@@ -2178,8 +2361,8 @@ _DASHBOARD_CSS = """  :root {
   .badge-loc { background: rgba(123, 31, 162, 0.15); color: #7b1fa2; border: 1px solid rgba(123, 31, 162, 0.3); }
   .badge-entity { background: #fff3e0; color: #e65100; border: 1px solid #ffe0b2; font-weight: bold; font-size: 11px; }
   .badge-formula { background: #e8f5e9; color: #2e7d32; border: 1px solid #c8e6c9; font-weight: bold; font-size: 11px; }
-  body.dark-theme .badge-entity { background: #3e2723; color: #ffb74d; border-color: #5d4037; }
-  body.dark-theme .badge-formula { background: #1b5e20; color: #a5d6a7; border-color: #2e7d32; }
+  :root[data-theme="dark"] .badge-entity { background: #3e2723; color: #ffb74d; border-color: #5d4037; }
+  :root[data-theme="dark"] .badge-formula { background: #1b5e20; color: #a5d6a7; border-color: #2e7d32; }
   .rank-badge { background: var(--subtle-bg); padding: 2px 6px; border-radius: 4px; font-size: 12px; font-weight: bold; }
   .top-rank { background: #d32f2f; color: white; }
   .window-badge { background: rgba(0, 105, 92, 0.12); color: #00695c; padding: 2px 6px; border-radius: 4px; font-size: 11px; }
@@ -2230,7 +2413,7 @@ _DASHBOARD_CSS = """  :root {
   }
   .stone-rubricated .stone-char {
     color: #c62828 !important;
-    text-shadow: inset 0 1px 2px rgba(0,0,0,0.8), 0 0 1px rgba(183,28,28,0.5) !important;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.8), 0 0 1px rgba(183,28,28,0.5) !important;
   }
   .stone-rubricated .stone-restored {
     color: #ff5252 !important;
@@ -2269,7 +2452,7 @@ _DASHBOARD_CSS = """  :root {
   .epoch-empire { background: #fff3e0; color: #e65100; }
   .epoch-late { background: #fce4ec; color: #c2185b; }
   .epoch-byz { background: #f3e5f5; color: #7b1fa2; }
-  body.dark-theme .epoch-tag { opacity: 0.85; filter: contrast(1.1); }
+  :root[data-theme="dark"] .epoch-tag { opacity: 0.85; filter: contrast(1.1); }
 
   /* Saliency & Monospace */
   .saliency-box {
@@ -2317,7 +2500,7 @@ _DASHBOARD_CSS = """  :root {
   .sim-badge { background: rgba(76, 175, 80, 0.15); color: #43a047; font-weight: bold; font-size: 12px; padding: 2px 8px; border-radius: 4px; }
   .concordance-text { font-size: 14px; color: var(--text); line-height: 1.5; margin-bottom: 14px; height: 75px; overflow-y: auto; background: var(--subtle-bg); padding: 8px; border-radius: 4px; border: 1px solid var(--card-border); }
   .shared-token { background: #fff9c4; color: #d84315; font-weight: 500; padding: 0 2px; border-radius: 2px; }
-  body.dark-theme .shared-token { background: #fbc02d; color: #000; }
+  :root[data-theme="dark"] .shared-token { background: #fbc02d; color: #000; }
   .card-meta { font-size: 12px; color: var(--text-muted); border-top: 1px solid var(--card-border); padding-top: 10px; }
   .card-meta div { margin-bottom: 3px; }
   .card-meta a { color: var(--primary); text-decoration: none; }
@@ -2326,22 +2509,22 @@ _DASHBOARD_CSS = """  :root {
 
   /* Map & Leaflet Theming */
   .map-container { border: 1px solid var(--card-border); }
-  body.dark-theme .leaflet-container {
+  :root[data-theme="dark"] .leaflet-container {
     background: #1e1e1e;
   }
-  body.dark-theme .leaflet-popup-content-wrapper,
-  body.dark-theme .leaflet-popup-tip {
+  :root[data-theme="dark"] .leaflet-popup-content-wrapper,
+  :root[data-theme="dark"] .leaflet-popup-tip {
     background: #252525;
     color: #e0e0e0;
     box-shadow: 0 3px 14px rgba(0,0,0,0.5);
   }
-  body.dark-theme .leaflet-control-zoom a,
-  body.dark-theme .leaflet-control-attribution {
+  :root[data-theme="dark"] .leaflet-control-zoom a,
+  :root[data-theme="dark"] .leaflet-control-attribution {
     background: #252525 !important;
     color: #9e9e9e !important;
     border-color: #333333 !important;
   }
-  body.dark-theme .leaflet-control-attribution a {
+  :root[data-theme="dark"] .leaflet-control-attribution a {
     color: #7986cb !important;
   }
 
@@ -2446,31 +2629,95 @@ _CITATIONS_SECTION_HTML = """<section class="card-section">
   </div>
 </section>"""
 
-_EXPORT_SCRIPT_JS = """  var currentExportTab = 'epidoc';
+_THEME_CONTROLLER_JS = """  (function initThemeController() {
+    var THEME_STORAGE_KEY = 'ptp-dashboard-theme';
+    var themeMediaQuery = null;
+    try {
+      themeMediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    } catch (e) {}
 
-  function toggleTheme() {
-    var isDark = document.body.classList.toggle('dark-theme');
-    var sun = document.getElementById('sunIcon');
-    var moon = document.getElementById('moonIcon');
-    if (isDark) {
-      sun.style.display = 'none';
-      moon.style.display = 'block';
-      moon.style.stroke = '#fff';
-      moon.style.fill = 'none';
-    } else {
-      sun.style.display = 'block';
-      moon.style.display = 'none';
+    function normalizeThemeMode(mode) {
+      return (mode === 'light' || mode === 'dark' || mode === 'system') ? mode : 'system';
     }
-    if (window.updateMapTheme) {
-      window.updateMapTheme(isDark);
+
+    function resolveEffectiveTheme(mode) {
+      if (mode === 'light' || mode === 'dark') return mode;
+      return themeMediaQuery && themeMediaQuery.matches ? 'dark' : 'light';
     }
-    if (window.redrawTimeline) {
-      window.redrawTimeline();
+
+    function saveThemeMode(mode) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, mode);
+      } catch (e) {}
     }
-    if (window.redrawEmbedding) {
-      window.redrawEmbedding();
+
+    var currentThemeMode = normalizeThemeMode(
+      document.documentElement.getAttribute('data-theme-mode')
+    );
+    var selector = document.getElementById('themeSelector');
+    var themeButtons = selector ? selector.querySelectorAll('.theme-selector-btn') : [];
+
+    function syncThemeButtons(mode) {
+      themeButtons.forEach(function(btn) {
+        var isActive = btn.getAttribute('data-theme') === mode;
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
     }
-  }
+
+    function applyTheme(mode) {
+      var normalized = normalizeThemeMode(mode);
+      currentThemeMode = normalized;
+      var prevEffective = document.documentElement.getAttribute('data-theme');
+      var effective = resolveEffectiveTheme(normalized);
+      var isDark = effective === 'dark';
+      document.documentElement.setAttribute('data-theme', effective);
+      document.documentElement.setAttribute('data-theme-mode', normalized);
+      syncThemeButtons(normalized);
+      if (effective !== prevEffective) {
+        if (window.updateMapTheme) {
+          window.updateMapTheme(isDark);
+        }
+        if (window.redrawTimeline) {
+          window.redrawTimeline();
+        }
+        if (window.redrawEmbedding) {
+          window.redrawEmbedding();
+        }
+      }
+    }
+
+    if (selector) {
+      selector.addEventListener('click', function(ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('.theme-selector-btn') : null;
+        if (!btn) return;
+        var nextMode = normalizeThemeMode(btn.getAttribute('data-theme'));
+        saveThemeMode(nextMode);
+        applyTheme(nextMode);
+      });
+    }
+    syncThemeButtons(currentThemeMode);
+
+    if (themeMediaQuery) {
+      var handleSystemChange = function() {
+        if (currentThemeMode === 'system') {
+          applyTheme('system');
+        }
+      };
+      if (themeMediaQuery.addEventListener) {
+        themeMediaQuery.addEventListener('change', handleSystemChange);
+      } else if (themeMediaQuery.addListener) {
+        themeMediaQuery.addListener(handleSystemChange);
+      }
+    }
+  })();"""
+
+_EXPORT_SCRIPT_JS = """  var currentExportTab = 'epidoc';
+  var EXPORT_CODE_IDS = {
+    epidoc: 'codeEpidoc',
+    latex: 'codeLatex',
+    bibtex: 'codeBibtex',
+    json: 'codeJson'
+  };
 
   function openExportModal() {
     document.getElementById('exportModal').classList.add('active');
@@ -2516,11 +2763,7 @@ _EXPORT_SCRIPT_JS = """  var currentExportTab = 'epidoc';
   }
 
   function copyCurrentTabContent() {
-    var targetId = 'codeEpidoc';
-    if (currentExportTab === 'latex') targetId = 'codeLatex';
-    else if (currentExportTab === 'bibtex') targetId = 'codeBibtex';
-    else if (currentExportTab === 'json') targetId = 'codeJson';
-
+    var targetId = EXPORT_CODE_IDS[currentExportTab] || 'codeEpidoc';
     var codeEl = document.getElementById(targetId);
     if (!codeEl) return;
     copyTextToClipboard(codeEl.textContent, 'Copied to clipboard.');
@@ -2534,7 +2777,7 @@ _EXPORT_SCRIPT_JS = """  var currentExportTab = 'epidoc';
 
 
 def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
-  """Assembles the complete, standalone HTML dashboard with light/dark theme toggle."""
+  """Assembles the complete, standalone HTML dashboard with Light/Dark/System theme selector."""
   attr = data.get('attribution')
   restore = data.get('restoration')
   ctx = data.get('contextualize')
@@ -2580,6 +2823,15 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
   latex_app = generate_latex_apparatus(data)
   bibtex_str = generate_bibtex()
   raw_json_str = json.dumps(data, indent=2)
+  theme_buttons_html = '\n      '.join(
+      f'<button type="button" id="{btn_id}" class="theme-selector-btn" '
+      f'data-theme="{mode}" title="{label}" aria-label="{label}" aria-pressed="false">'
+      '<svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" '
+      'fill="none" stroke="currentColor" stroke-width="2" '
+      f'stroke-linecap="round" stroke-linejoin="round">{svg_body}</svg>'
+      '</button>'
+      for btn_id, mode, label, svg_body in _THEME_MODES
+  )
 
   return f"""<!DOCTYPE html>
 <html lang="en">
@@ -2590,6 +2842,9 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Roboto+Mono:wght@400;500;600&family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+<script>
+{_THEME_INIT_SCRIPT_JS}
+</script>
 {leaflet_tags}
 <style>
 {_DASHBOARD_CSS}
@@ -2612,12 +2867,9 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
       Copy JSON
     </button>
-    <button id="themeToggle" class="theme-btn" onclick="toggleTheme()" title="Toggle Light/Dark Theme">
-      <!-- Sun icon by default -->
-      <svg id="sunIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
-      <!-- Moon icon hidden by default -->
-      <svg id="moonIcon" style="display:none;" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-    </button>
+    <div id="themeSelector" class="theme-selector" role="group" aria-label="Color theme">
+      {theme_buttons_html}
+    </div>
   </div>
 </header>
 
@@ -2676,6 +2928,8 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
 </div>
 
 <script>
+{_THEME_CONTROLLER_JS}
+
 {_EXPORT_SCRIPT_JS}
 </script>
 </body>

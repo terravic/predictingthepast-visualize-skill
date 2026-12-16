@@ -17,7 +17,6 @@
 import os
 import subprocess
 import sys
-import pytest
 from preprocess import (
     strip_accents,
     numerals_to_zero,
