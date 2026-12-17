@@ -510,7 +510,7 @@ def _extract_export_summary(
   locations = attr.get('locations')
   top_loc_entry = locations[0] if locations else None
   top_loc = (
-      top_loc_entry.get('location_name', 'Unknown Provenance')
+      top_loc_entry.get('location_name') or 'Unknown Provenance'
       if top_loc_entry
       else empty_loc_default
   )
@@ -726,7 +726,7 @@ def _collect_map_markers(
 
   if attr and 'locations' in attr:
     for rank, loc in enumerate(attr.get('locations', [])[:10], 1):
-      name = loc.get('location_name', '')
+      name = loc.get('location_name') or ''
       coords = coords_lookup.get(name.lower())
       if not coords:
         continue
@@ -1038,7 +1038,7 @@ def render_map_section(
   if has_gmaps:
     encoded_key = urllib.parse.quote(stripped_key, safe='')
     gmaps_script = (
-        f'<script src="https://maps.googleapis.com/maps/api/js?key={encoded_key}'
+        f'\n    <script src="https://maps.googleapis.com/maps/api/js?key={encoded_key}'
         '&callback=initGoogleMap" async defer '
         'onerror="window.showSvgMapFallback && window.showSvgMapFallback()"></script>'
     )
@@ -1067,8 +1067,6 @@ def render_map_section(
 
     <div id="map" class="map-container" style="height: 460px; width: 100%; border-radius: 8px; z-index: 1;"></div>
     {svg_fallback_html}
-    
-    {gmaps_script}
 
     <script>
       (function() {{
@@ -1148,7 +1146,7 @@ def render_map_section(
           renderActiveMap();
         }};
       }})();
-    </script>
+    </script>{gmaps_script}
   </section>
   """
 
@@ -1297,7 +1295,7 @@ def render_attribution_section(attr: dict[str, Any] | None) -> str:
 
   loc_rows = []
   for rank, loc in enumerate(top10, 1):
-    name = loc.get('location_name', f"Region {loc.get('location_id', '?')}")
+    name = loc.get('location_name') or f"Region {loc.get('location_id', '?')}"
     score = loc.get('score', 0.0)
     pct = score * 100
     bar_width = (score / max_score) * 100

@@ -294,6 +294,37 @@ def test_build_html_dashboard_gmaps():
   assert "window.initGoogleMap = function()" in html_out
   assert "window.gm_authFailure = showSvgMapFallback" in html_out
   assert "renderGoogleMarkersAndArcs();" in html_out
+  # External async Google Maps tag must appear after callback & fallback definitions.
+  gmaps_tag_idx = html_out.index('src="https://maps.googleapis.com/maps/api/js?')
+  assert html_out.index("window.initGoogleMap = function()") < gmaps_tag_idx
+  assert html_out.index("window.gm_authFailure = showSvgMapFallback") < gmaps_tag_idx
+  assert html_out.index("window.showSvgMapFallback = showSvgMapFallback") < gmaps_tag_idx
+
+
+def test_null_location_name_in_attribution_renders_without_crash():
+  data = {
+      "attribution": {
+          "input_text": "primurudem basilia donat in templum martis",
+          "locations": [
+              {"location_id": 999, "location_name": None, "score": 0.75},
+              {"location_id": 53, "location_name": "Roma", "score": 0.25},
+          ],
+          "year_scores": [0.5],
+          "year_distribution": {"225": 0.5},
+          "top_year": 225,
+          "weighted_average_year": 225,
+      },
+      "num_windows": 2,
+  }
+  xml = generate_epidoc_xml(data)
+  assert "Predicted Provenance: Unknown Provenance" in xml
+  assert "Predicted Provenance: None" not in xml
+  latex = generate_latex_apparatus(data)
+  assert "Unknown Provenance" in latex
+  assert "Provenance:] None" not in latex
+  html_out = build_html(data)
+  assert "<strong>Region 999</strong>" in html_out
+  assert "<strong>Roma</strong>" in html_out
 
 
 def test_gmaps_key_url_encoded():
