@@ -29,8 +29,11 @@ predictingthepast library. Handles:
 # ///
 
 import argparse
+import contextlib
+import os
 import re
 import sys
+import tempfile
 import unicodedata
 
 GREEK_ALPHABET: list[str] = list('αβγδεζηθικλμνξοπρςστυφχψωϛ')
@@ -251,8 +254,15 @@ def main() -> None:
     if not args.input_file.strip():
       print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
       sys.exit(1)
-    with open(args.input_file, 'r', encoding='utf-8-sig') as f:
-      text = f.read()
+    try:
+      with open(args.input_file, 'r', encoding='utf-8-sig') as f:
+        text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+      print(f'ERROR: Failed reading --input_file {args.input_file}: {e}', file=sys.stderr)
+      sys.exit(1)
+    if not text.strip():
+      print('ERROR: --input_file cannot be empty.', file=sys.stderr)
+      sys.exit(1)
 
   if args.output_file is not None and not args.output_file.strip():
     print('ERROR: --output_file path cannot be empty.', file=sys.stderr)
@@ -278,8 +288,31 @@ def main() -> None:
     sys.exit(1)
 
   if args.output_file is not None:
-    with open(args.output_file, 'w', encoding='utf-8') as f:
-      f.write(cleaned)
+    tmp_path: str | None = None
+    try:
+      parent = os.path.dirname(os.path.abspath(args.output_file))
+      os.makedirs(parent, exist_ok=True)
+      with tempfile.NamedTemporaryFile(
+          mode='w',
+          encoding='utf-8',
+          dir=parent,
+          prefix=f'{os.path.basename(args.output_file)}.part.',
+          delete=False,
+      ) as f:
+        tmp_path = f.name
+        f.write(cleaned)
+      os.replace(tmp_path, args.output_file)
+      tmp_path = None
+    except OSError as e:
+      print(
+          f'ERROR: Failed writing --output_file {args.output_file}: {e}',
+          file=sys.stderr,
+      )
+      sys.exit(1)
+    finally:
+      if tmp_path is not None:
+        with contextlib.suppress(OSError):
+          os.remove(tmp_path)
     print(f'Cleaned text written to {args.output_file}')
     print(f'Length: {len(cleaned)} characters')
   else:

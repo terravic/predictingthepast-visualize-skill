@@ -22,7 +22,9 @@ import run_pipeline
 
 
 def _clean_env() -> dict[str, str]:
-  return {k: v for k, v in os.environ.items() if k != "GOOGLE_MAPS_API_KEY"}
+  return {
+      k: v for k, v in os.environ.items() if k.upper() != "GOOGLE_MAPS_API_KEY"
+  }
 
 
 def test_pipeline_mock_latin_e2e(tmp_path, project_root, synthetic_latin_text):
@@ -116,6 +118,7 @@ def test_pipeline_fail_closed_flags_and_artifact_dir(
       env=_clean_env(),
       capture_output=True,
       text=True,
+      encoding="utf-8",
   )
   assert res_empty_in.returncode == 1
   assert "ERROR:" in res_empty_in.stderr
@@ -134,9 +137,32 @@ def test_pipeline_fail_closed_flags_and_artifact_dir(
       env=_clean_env(),
       capture_output=True,
       text=True,
+      encoding="utf-8",
   )
   assert res_empty_out.returncode == 1
   assert "ERROR:" in res_empty_out.stderr
+
+  # Explicit empty/whitespace --artifact_dir and --models_dir fail closed
+  for bad_flag in ("--artifact_dir=", "--artifact_dir=   ", "--models_dir=", "--models_dir=   "):
+    res_bad_flag = subprocess.run(
+        [
+            sys.executable,
+            script,
+            "--language=latin",
+            f"--input={synthetic_latin_text}",
+            "--attribute",
+            "--mock",
+            f"--output_dir={tmp_path / 'out_flag'}",
+            bad_flag,
+        ],
+        cwd=tmp_path,
+        env=_clean_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert res_bad_flag.returncode == 1, f"Expected exit 1 for {bad_flag}"
+    assert "ERROR:" in res_bad_flag.stderr
 
   # Same --artifact_dir == --output_dir succeeds without SameFileError
   same_dir = str(tmp_path / "same_dir")

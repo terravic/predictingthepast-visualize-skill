@@ -12,7 +12,7 @@ The `predictingthepast-visualize` skill provides neural epigraphic analysis of a
 4. Contextualization and Parallel Concordance Retrieval
 5. Dense 384-dimensional Vector Embedding Generation
 
-In addition to command-line analysis, the skill compiles multi-task predictions into a standalone, interactive HTML dashboard (`dashboard.html`) featuring light/dark theme toggles, interactive Mediterranean maps, chronological distribution charts, a digital epigraphic stone squeeze simulator with raking light controls, restoration hypotheses with named entity detection, and parallel inscription cards.
+In addition to command-line analysis, the skill compiles multi-task predictions into a standalone, interactive HTML dashboard (`dashboard.html`) featuring a 3-way Light / Dark / System theme selector, interactive Mediterranean maps, chronological distribution charts, a digital epigraphic stone squeeze simulator with raking light controls, restoration hypotheses with named entity detection, and parallel inscription cards.
 
 ---
 
@@ -27,7 +27,7 @@ In addition to command-line analysis, the skill compiles multi-task predictions 
 - Text Preprocessing & Sanitation: Normalization of epigraphic Leiden conventions, case folding, accent stripping (Greek), Roman numeral conversion (Latin), and validation of gap syntax.
 - Multi-Task Inference: Execution of Aeneas and Ithaca inference pipelines with sliding window chunking for long inscriptions (>750 characters).
 - High-Fidelity Mock Engine: Deterministic offline mode generating valid synthetic predictions matching target schemas without GPU/JAX dependencies.
-- Interactive Web Visualization: Single-file HTML output featuring icon-only Light/Dark theming, Mediterranean map integration, chronological timelines, digital stone simulator, monospaced hypothesis tables with Latin proper name detection, and contextualization cards.
+- Interactive Web Visualization: Single-file HTML output featuring an icon-only 3-way Light / Dark / System theme selector, Mediterranean map integration, chronological timelines, digital stone simulator, monospaced hypothesis tables with Latin proper name detection, and contextualization cards.
 - Dashboard Generation: Direct generation of `dashboard.html` in the specified output directory for browser and viewer rendering.
 - License Compliance & Legal Guard: Automated detection of licensing terms, persistent tracking of user notification in workspace directories, and strict attribution schemas.
 
@@ -97,7 +97,7 @@ The predictingthepast-visualize architecture operates across four distinct abstr
 - FR-2.7 (Embedding Generation): Generates 384-dimensional dense semantic vectors when `--embedding` is requested.
 
 ### 4.3 Module 3: HTML Dashboard Generation (`scripts/visualize_results.py`)
-- FR-3.1 (Theme Management): Features a minimalist icon-only toggle (Sun / Moon SVG) in the top header supporting dynamic switching between Light and Dark themes across CSS properties, map tile layers, and charts.
+- FR-3.1 (Theme Management): Features an icon-only 3-way theme selector (Light / Dark / System) in the top header with live OS preference sync, dynamically updating CSS properties, map tile layers, and charts.
 - FR-3.2 (4D Geographic Provenance & Geodesic Arcs): Integrates Leaflet.js and offline SVG fallback to render an interactive map centered on the Mediterranean basin. Plots regional attribution probability markers and draws quadratic/great-circle geodesic network arcs connecting predicted provenance to contextual parallel findspots. Includes an interactive chronological epoch filter bar (-800 BCE to 800 CE) dynamically filtering active sites.
 - FR-3.3 (Bivariate Linguistic Saliency Comparator): Side-by-side comparative character-level attention matrix contrasting features driving Chronological Dating (Amber) vs Geographical Provenance (Purple), with dominant delta modes and key anchor token extraction.
 - FR-3.4 (Chronological Epoch Timeline): Visualizes the 160-bin distribution from 800 BCE to 800 CE. Highlights historical epochs (Archaic, Classical, Hellenistic, Roman Republic, Roman Empire, Late Antiquity) with distinct callouts for Top Year (blue) and Weighted Average Year (red).
@@ -138,9 +138,9 @@ The predictingthepast-visualize architecture operates across four distinct abstr
 
 | Error Condition | Trigger Condition | System Behavior | Recovery / User Guidance |
 | :--- | :--- | :--- | :--- |
-| Insufficient Text Length | Cleaned input text < 25 characters | Emit stderr warning; proceed with padded hyphens | Recommend user pad text with `-` characters to reach 25 characters. |
-| Consecutive Wildcards | Text contains `##` | Preprocessing raises validation warning | Instruct user to replace multiple consecutive `#` with a single `#`. |
-| Adjacent Gap Markers | Text contains `?#` or `#?` | Preprocessing raises validation warning | Instruct user to separate fixed-length `?` from variable-length `#`. |
+| Insufficient Text Length | Cleaned input text < 25 characters | Emit stderr warning; proceed without auto-padding | Recommend user pad text with `-` characters to reach 25 characters. |
+| Consecutive Wildcards | Text contains `##` | `preprocess.py` emits `ERROR:` and exits with code 1 | Instruct user to replace multiple consecutive `#` with a single `#`. |
+| Adjacent Gap Markers | Text contains `?#` or `#?` | `preprocess.py` emits `ERROR:` and exits with code 1 | Instruct user to separate fixed-length `?` from variable-length `#`. |
 | Unsupported Characters | Text contains digits or non-alphabet symbols | Character is mapped to `'0'` (digits) or stripped/converted to space | User text is sanitized automatically; warning logged if major alterations occur. |
 | Missing Task Selection | No task flags (`--attribute`, `--restore`, `--contextualize`) | `run_inference.py` exits with code 1 | Display CLI help indicating at least one task is required. |
 | Restoration Without Markers | `--restore` passed without `?` or `#` | Emit warning; skip restoration task; proceed with remaining tasks | Suggest adding `?` or `#` markers if restoration was intended. |

@@ -116,9 +116,9 @@ def _file_has_restoration_markers(path: str) -> bool:
   return False
 
 
-def _mirror_artifact(dashboard_file: str, artifact_dir: str) -> None:
+def _mirror_artifact(dashboard_file: str, artifact_dir: str | None) -> None:
   """Mirrors dashboard.html into artifact_dir, failing closed on I/O errors."""
-  if not artifact_dir:
+  if artifact_dir is None:
     return
   try:
     os.makedirs(artifact_dir, exist_ok=True)
@@ -163,13 +163,13 @@ def _parse_args() -> argparse.Namespace:
   )
   parser.add_argument(
       '--artifact_dir',
-      default='',
+      default=None,
       help='Optional agent artifact directory to mirror dashboard.html.',
   )
   parser.add_argument(
       '--google_maps_api_key',
       default=os.environ.get('GOOGLE_MAPS_API_KEY', ''),
-      help='Optional Google Maps API key (from GCP project). If omitted, uses free Leaflet/OSM with SVG fallback.',
+      help='Optional Google Maps API key (from GCP project). If omitted, uses free Leaflet/Esri basemaps with SVG fallback.',
   )
 
   parser.add_argument(
@@ -240,6 +240,20 @@ def main() -> None:
   if not args.output_dir.strip():
     print(
         'ERROR: --output_dir must be a non-empty directory path.',
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+  if args.artifact_dir is not None and not args.artifact_dir.strip():
+    print(
+        'ERROR: --artifact_dir path cannot be empty.',
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+  if not args.models_dir.strip():
+    print(
+        'ERROR: --models_dir path cannot be empty.',
         file=sys.stderr,
     )
     sys.exit(1)

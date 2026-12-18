@@ -61,7 +61,7 @@ When the analysis finishes, open `dashboard.html` in any web browser to explore:
 - **Timeline Graph**: Shows dating probability across ancient historical periods with peak and average dates.
 - **Parallels Concordance Grid**: Shows related ancient texts with Trismegistos reference links and shared lexical stem counts.
 - **Scholarly Export Suite**: Instant one-click export for TEI-EpiDoc XML (Leiden-in-XML compliant), LaTeX Critical Apparatus, BibTeX citations, and raw JSON.
-- **Theme Switcher**: Switch between Light and Dark viewing modes using the icon in the header.
+- **Theme Selector**: Switch between Light, Dark, and System (live OS preference) viewing modes using the icon-only 3-way selector in the header.
 
 ---
 

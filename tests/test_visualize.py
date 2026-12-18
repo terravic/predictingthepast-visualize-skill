@@ -565,12 +565,94 @@ def test_theme_selector_icon_only_three_way(project_root):
     assert "window.redrawEmbedding()" in doc
 
 
+def test_stone_lighting_negated_shadow_and_modal_a11y():
+  html_out = build_html({
+      "attribution": {
+          "input_text": "primurudem basilia donat in templum martis",
+          "locations": [{"location_id": 53, "location_name": "Roma", "score": 0.8}],
+          "top_year": 225,
+      },
+      "restoration": [{
+          "input_text": "primurudem basilia donat in ??????????rtis",
+          "top_prediction": "primurudem basilia donat in templum martis",
+          "missing": [28],
+          "predictions": [
+              {"text": "primurudem basilia donat in templum martis", "restored": [28], "score": 0.9}
+          ],
+      }],
+      "num_windows": 1,
+  })
+  # Must negate numerically (-x / 2) rather than string-prefixing '-' (which yields '--2px')
+  assert "(-x / 2) + 'px ' + (-y / 2)" in html_out
+  assert "'-' + (x/2)" not in html_out
+  # Modal ARIA & Escape keyboard handling
+  assert 'role="dialog" aria-modal="true" aria-labelledby="exportModalTitle"' in html_out
+  assert 'aria-label="Close export dialog"' in html_out
+  assert 'role="tablist"' in html_out
+  assert 'role="tab"' in html_out
+  assert "ev.key === 'Escape'" in html_out
+  assert 'aria-pressed="true"' in html_out
+
+
+def test_null_and_non_finite_json_inputs_render_without_crash():
+  assert bce_ce(float("inf")) == ""
+  assert bce_ce(float("nan")) == ""
+  assert project_embedding_2d([float("nan"), float("inf")]) == (0.0, 0.0)
+  px, py = project_embedding_2d([float("nan"), float("inf"), 1.0])
+  assert -90.0 <= px <= 90.0 and -90.0 <= py <= 90.0
+
+  malformed = {
+      "attribution": {
+          "input_text": None,
+          "locations": None,
+          "date_saliency": None,
+          "location_saliency": [0.5],
+          "year_distribution": {"bad": 0.5, "225": None, "235": 0.5},
+          "top_year": None,
+          "weighted_average_year": None,
+      },
+      "restoration": [{
+          "input_text": None,
+          "top_prediction": None,
+          "missing": None,
+          "predictions": None,
+          "prediction_saliency": None,
+      }],
+      "contextualize": [{
+          "ids": ["HD1"],
+          "text": [None],
+          "location_names": None,
+          "location_ids": None,
+          "date_min": None,
+          "date_max": None,
+          "score": [None],
+          "partner_link": None,
+          "ids_alt": None,
+      }],
+      "embedding": [float("nan"), float("inf")],
+      "num_windows": None,
+  }
+  latex = generate_latex_apparatus(malformed)
+  assert "Undated" in latex
+  html_out = build_html(malformed)
+  assert "<!DOCTYPE html>" in html_out
+  assert "var projX = 0.0;" in html_out
+  assert "var projX = nan;" not in html_out
+
+
 def test_visualize_cli_fail_closed_bom_and_windows_stdio(tmp_path, project_root):
   script = os.path.join(project_root, "scripts", "visualize_results.py")
+  clean_env = {
+      k: v for k, v in os.environ.items() if k.upper() != "GOOGLE_MAPS_API_KEY"
+  }
 
   # Empty --input and --output fail closed
   res_in = subprocess.run(
-      [sys.executable, script, "--input="], capture_output=True, text=True
+      [sys.executable, script, "--input="],
+      capture_output=True,
+      text=True,
+      encoding="utf-8",
+      env=clean_env,
   )
   assert res_in.returncode == 1
   assert "ERROR:" in res_in.stderr
@@ -581,9 +663,24 @@ def test_visualize_cli_fail_closed_bom_and_windows_stdio(tmp_path, project_root)
       [sys.executable, script, f"--input={valid_json}", "--output="],
       capture_output=True,
       text=True,
+      encoding="utf-8",
+      env=clean_env,
   )
   assert res_out.returncode == 1
   assert "ERROR:" in res_out.stderr
+
+  # Invalid JSON fails closed cleanly
+  bad_json = tmp_path / "bad.json"
+  bad_json.write_text("{not valid json", encoding="utf-8")
+  res_bad = subprocess.run(
+      [sys.executable, script, f"--input={bad_json}"],
+      capture_output=True,
+      text=True,
+      encoding="utf-8",
+      env=clean_env,
+  )
+  assert res_bad.returncode == 1
+  assert "ERROR:" in res_bad.stderr
 
   # Non-object JSON fails closed
   list_json = tmp_path / "list.json"
@@ -592,9 +689,23 @@ def test_visualize_cli_fail_closed_bom_and_windows_stdio(tmp_path, project_root)
       [sys.executable, script, f"--input={list_json}"],
       capture_output=True,
       text=True,
+      encoding="utf-8",
+      env=clean_env,
   )
   assert res_list.returncode == 1
   assert "Expected JSON object" in res_list.stderr
+
+  # Non-existent parent directory for --output is created atomically
+  nested_html = tmp_path / "nested" / "dashboard.html"
+  res_nested = subprocess.run(
+      [sys.executable, script, f"--input={valid_json}", f"--output={nested_html}"],
+      capture_output=True,
+      text=True,
+      encoding="utf-8",
+      env=clean_env,
+  )
+  assert res_nested.returncode == 0
+  assert "<!DOCTYPE html>" in nested_html.read_text(encoding="utf-8")
 
   # BOM-prefixed JSON file parses cleanly
   bom_json = tmp_path / "bom.json"
@@ -602,6 +713,7 @@ def test_visualize_cli_fail_closed_bom_and_windows_stdio(tmp_path, project_root)
   res_bom = subprocess.run(
       [sys.executable, script, f"--input={bom_json}"],
       capture_output=True,
+      env=clean_env,
   )
   assert res_bom.returncode == 0
   assert "<!DOCTYPE html>" in res_bom.stdout.decode("utf-8")
@@ -633,7 +745,7 @@ def test_visualize_cli_fail_closed_bom_and_windows_stdio(tmp_path, project_root)
   ).encode("utf-8")
 
   for encoding_name in ("cp1252", "cp437"):
-    env = os.environ.copy()
+    env = clean_env.copy()
     env["PYTHONIOENCODING"] = encoding_name
     res_win = subprocess.run(
         [sys.executable, script],

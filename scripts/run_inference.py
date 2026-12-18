@@ -44,7 +44,6 @@ import math
 import os
 import pickle
 import random
-import shutil
 import sys
 import tempfile
 from typing import Any, NamedTuple
@@ -211,9 +210,13 @@ def _enrich_attribution(
         )
 
   if region_names and 'locations' in attr_dict:
-    for loc in attr_dict['locations']:
-      loc_id = loc.get('location_id', -1)
-      if 0 <= loc_id < len(region_names):
+    for loc in attr_dict['locations'] or ():
+      loc_id = loc.get('location_id')
+      if (
+          isinstance(loc_id, int)
+          and not isinstance(loc_id, bool)
+          and 0 <= loc_id < len(region_names)
+      ):
         loc['location_name'] = region_names[loc_id]
 
   return attr_dict
@@ -346,9 +349,9 @@ def _download_model_file(url: str, dest_path: str) -> None:
   print(f'[*] Downloading {url} to {dest_path}...', file=sys.stderr)
 
   parent = os.path.dirname(os.path.abspath(dest_path))
-  os.makedirs(parent, exist_ok=True)
   tmp_path: str | None = None
   try:
+    os.makedirs(parent, exist_ok=True)
     with (
         urllib.request.urlopen(url, timeout=60) as resp,
         tempfile.NamedTemporaryFile(
@@ -359,7 +362,20 @@ def _download_model_file(url: str, dest_path: str) -> None:
         ) as f,
     ):
       tmp_path = f.name
-      shutil.copyfileobj(resp, f, length=65536)
+      bytes_written = 0
+      while chunk := resp.read(65536):
+        f.write(chunk)
+        bytes_written += len(chunk)
+      headers = getattr(resp, 'headers', None)
+      content_length = (
+          headers.get('Content-Length') if headers is not None else None
+      )
+      if content_length is not None:
+        raw_len = str(content_length).strip()
+        if raw_len.isdigit() and bytes_written != int(raw_len):
+          raise http.client.IncompleteRead(
+              b'', expected=int(raw_len) - bytes_written
+          )
     os.replace(tmp_path, dest_path)
     tmp_path = None
     print(f'[*] Successfully downloaded to {dest_path}', file=sys.stderr)
@@ -375,7 +391,7 @@ def _download_model_file(url: str, dest_path: str) -> None:
     sys.exit(1)
   finally:
     if tmp_path is not None:
-      with contextlib.suppress(FileNotFoundError):
+      with contextlib.suppress(OSError):
         os.remove(tmp_path)
 
 
@@ -1229,10 +1245,33 @@ def _print_summary(output: dict[str, Any], args: argparse.Namespace) -> None:
 def _write_output_json(
     output: dict[str, Any], output_json_path: str | None
 ) -> None:
-  """Writes the inference output dict to a file or stdout."""
+  """Writes the inference output dict atomically to a file or stdout."""
   if output_json_path is not None:
-    with open(output_json_path, 'w', encoding='utf-8') as f:
-      json.dump(output, f, indent=2)
+    tmp_path: str | None = None
+    try:
+      parent = os.path.dirname(os.path.abspath(output_json_path))
+      os.makedirs(parent, exist_ok=True)
+      with tempfile.NamedTemporaryFile(
+          mode='w',
+          encoding='utf-8',
+          dir=parent,
+          prefix=f'{os.path.basename(output_json_path)}.part.',
+          delete=False,
+      ) as f:
+        tmp_path = f.name
+        json.dump(output, f, indent=2)
+      os.replace(tmp_path, output_json_path)
+      tmp_path = None
+    except OSError as e:
+      print(
+          f'ERROR: Failed writing --output_json {output_json_path}: {e}',
+          file=sys.stderr,
+      )
+      sys.exit(1)
+    finally:
+      if tmp_path is not None:
+        with contextlib.suppress(OSError):
+          os.remove(tmp_path)
   else:
     print(json.dumps(output, indent=2))
 
@@ -1348,9 +1387,16 @@ def main() -> None:
       ('--restore_temperature', args.restore_temperature),
       ('--contextualize_top_k', args.contextualize_top_k),
   ):
-    if val <= 0:
-      print(f'ERROR: {flag} must be > 0, got {val}.', file=sys.stderr)
+    if not math.isfinite(val) or val <= 0:
+      print(
+          f'ERROR: {flag} must be a finite number > 0, got {val}.',
+          file=sys.stderr,
+      )
       sys.exit(1)
+
+  if not args.models_dir.strip():
+    print('ERROR: --models_dir path cannot be empty.', file=sys.stderr)
+    sys.exit(1)
 
   if args.output_json is not None and not args.output_json.strip():
     print('ERROR: --output_json path cannot be empty.', file=sys.stderr)
@@ -1365,8 +1411,18 @@ def main() -> None:
     if not args.input_file.strip():
       print('ERROR: --input_file path cannot be empty.', file=sys.stderr)
       sys.exit(1)
-    with open(args.input_file, 'r', encoding='utf-8-sig') as f:
-      text = f.read()
+    try:
+      with open(args.input_file, 'r', encoding='utf-8-sig') as f:
+        text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+      print(
+          f'ERROR: Failed reading --input_file {args.input_file}: {e}',
+          file=sys.stderr,
+      )
+      sys.exit(1)
+    if not text.strip():
+      print('ERROR: --input_file cannot be empty.', file=sys.stderr)
+      sys.exit(1)
 
   if args.restore and ('?' not in text and '#' not in text):
     print(

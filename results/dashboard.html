@@ -527,7 +527,7 @@
           var rad = deg * (Math.PI / 180);
           var x = Math.round(Math.cos(rad) * 4);
           var y = Math.round(Math.sin(rad) * 4);
-          var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), -' + (x/2) + 'px -' + (y/2) + 'px 2px rgba(255,255,255,0.25)';
+          var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), ' + (-x / 2) + 'px ' + (-y / 2) + 'px 2px rgba(255,255,255,0.25)';
           if (shadow === lastShadow) return;
           lastShadow = shadow;
           var stone = getStone();
@@ -572,14 +572,14 @@
         <strong>Temporal Epoch Filter:</strong>
         <span id="epochFilterDisplay">All Historical Eras (-800 BCE to 800 CE)</span>
       </div>
-      <div class="epoch-chips">
-        <button class="epoch-chip active" onclick="setEpochFilter(this, -800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
-        <button class="epoch-chip" onclick="setEpochFilter(this, -800, -500, 'Archaic Period (-800 to -500 BCE)')">Archaic</button>
-        <button class="epoch-chip" onclick="setEpochFilter(this, -500, -323, 'Classical Period (-500 to -323 BCE)')">Classical</button>
-        <button class="epoch-chip" onclick="setEpochFilter(this, -323, -31, 'Hellenistic / Republic (-323 to -31 BCE)')">Hellenistic / Rep.</button>
-        <button class="epoch-chip" onclick="setEpochFilter(this, -31, 284, 'Principate / Empire (-31 BCE to 284 CE)')">Principate / Empire</button>
-        <button class="epoch-chip" onclick="setEpochFilter(this, 284, 476, 'Late Roman / Dominate (284 to 476 CE)')">Late Roman</button>
-        <button class="epoch-chip" onclick="setEpochFilter(this, 476, 800, 'Late Antiquity / Byzantine (476 to 800 CE)')">Late Antiquity</button>
+      <div class="epoch-chips" role="group" aria-label="Temporal epoch filter">
+        <button type="button" class="epoch-chip active" aria-pressed="true" onclick="setEpochFilter(this, -800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
+        <button type="button" class="epoch-chip" aria-pressed="false" onclick="setEpochFilter(this, -800, -500, 'Archaic Period (-800 to -500 BCE)')">Archaic</button>
+        <button type="button" class="epoch-chip" aria-pressed="false" onclick="setEpochFilter(this, -500, -323, 'Classical Period (-500 to -323 BCE)')">Classical</button>
+        <button type="button" class="epoch-chip" aria-pressed="false" onclick="setEpochFilter(this, -323, -31, 'Hellenistic / Republic (-323 to -31 BCE)')">Hellenistic / Rep.</button>
+        <button type="button" class="epoch-chip" aria-pressed="false" onclick="setEpochFilter(this, -31, 284, 'Principate / Empire (-31 BCE to 284 CE)')">Principate / Empire</button>
+        <button type="button" class="epoch-chip" aria-pressed="false" onclick="setEpochFilter(this, 284, 476, 'Late Roman / Dominate (284 to 476 CE)')">Late Roman</button>
+        <button type="button" class="epoch-chip" aria-pressed="false" onclick="setEpochFilter(this, 476, 800, 'Late Antiquity / Byzantine (476 to 800 CE)')">Late Antiquity</button>
       </div>
     </div>
 
@@ -801,9 +801,11 @@ Lat: 37.89, Lng: -4.78</title></polygon>
 
           document.querySelectorAll('.epoch-chip').forEach(function(b) {
             b.classList.remove('active');
+            b.setAttribute('aria-pressed', 'false');
           });
           if (btn && btn.classList) {
             btn.classList.add('active');
+            btn.setAttribute('aria-pressed', 'true');
           }
 
           renderActiveMap();
@@ -1476,20 +1478,20 @@ Lat: 37.89, Lng: -4.78</title></polygon>
 </div>
 
 <!-- Scholarly Export Suite Modal -->
-<div id="exportModal" class="modal-overlay" onclick="if(event.target===this)closeExportModal()">
+<div id="exportModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle" onclick="if(event.target===this)closeExportModal()">
   <div class="modal-card">
     <div class="modal-header">
-      <div class="modal-title">Scholarly Export Suite</div>
-      <button class="modal-close" onclick="closeExportModal()">&times;</button>
+      <div id="exportModalTitle" class="modal-title">Scholarly Export Suite</div>
+      <button type="button" class="modal-close" aria-label="Close export dialog" onclick="closeExportModal()">&times;</button>
     </div>
-    <div class="modal-tabs">
-      <button class="modal-tab-btn active" onclick="switchExportTab(this, 'epidoc')">TEI-EpiDoc XML</button>
-      <button class="modal-tab-btn" onclick="switchExportTab(this, 'latex')">LaTeX Apparatus</button>
-      <button class="modal-tab-btn" onclick="switchExportTab(this, 'bibtex')">BibTeX Citations</button>
-      <button class="modal-tab-btn" onclick="switchExportTab(this, 'json')">Inference JSON</button>
+    <div class="modal-tabs" role="tablist" aria-label="Export format">
+      <button type="button" role="tab" aria-selected="true" aria-controls="tabContent-epidoc" class="modal-tab-btn active" onclick="switchExportTab(this, 'epidoc')">TEI-EpiDoc XML</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tabContent-latex" class="modal-tab-btn" onclick="switchExportTab(this, 'latex')">LaTeX Apparatus</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tabContent-bibtex" class="modal-tab-btn" onclick="switchExportTab(this, 'bibtex')">BibTeX Citations</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tabContent-json" class="modal-tab-btn" onclick="switchExportTab(this, 'json')">Inference JSON</button>
     </div>
     <div class="modal-body">
-      <div id="tabContent-epidoc" class="tab-pane">
+      <div id="tabContent-epidoc" class="tab-pane" role="tabpanel">
         <p class="desc">Leiden-in-XML TEI-EpiDoc standard representation with supplied restoration markup:</p>
         <pre class="export-code-box" id="codeEpidoc">&lt;?xml version=&quot;1.0&quot; encoding=&quot;UTF-8&quot;?&gt;
 &lt;TEI xmlns=&quot;http://www.tei-c.org/ns/1.0&quot;&gt;
@@ -1536,7 +1538,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
   &lt;/text&gt;
 &lt;/TEI&gt;</pre>
       </div>
-      <div id="tabContent-latex" class="tab-pane" style="display:none;">
+      <div id="tabContent-latex" class="tab-pane" role="tabpanel" style="display:none;">
         <p class="desc">Critical apparatus format for epigraphic monographs and academic papers:</p>
         <pre class="export-code-box" id="codeLatex">% Epigraphic Critical Apparatus (LaTeX)
 % Generated by Predicting The Past Epigraphic Intelligence
@@ -1552,7 +1554,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
   \item[Epigraphic Apparatus:] \textbf{Query:} \texttt{primurudem basilia donat in ??????????rtis votum solvit libens merito} $\rightarrow$ \textbf{Hypothesis 1 (p=24.04\%):} \textit{primurudem basilia donat in templum martis votum solvit libens merito}
 \end{description}</pre>
       </div>
-      <div id="tabContent-bibtex" class="tab-pane" style="display:none;">
+      <div id="tabContent-bibtex" class="tab-pane" role="tabpanel" style="display:none;">
         <p class="desc">BibTeX entries for Aeneas (Nature 2025) and Ithaca (Nature 2022):</p>
         <pre class="export-code-box" id="codeBibtex">@article{assael2025aeneas,
   title={Contextualizing ancient texts with generative neural networks},
@@ -1576,7 +1578,7 @@ Lat: 37.89, Lng: -4.78</title></polygon>
   doi={10.1038/s41586-022-04448-z}
 }</pre>
       </div>
-      <div id="tabContent-json" class="tab-pane" style="display:none;">
+      <div id="tabContent-json" class="tab-pane" role="tabpanel" style="display:none;">
         <p class="desc">Complete raw JSON inference payload:</p>
         <pre class="export-code-box" id="codeJson">{
   &quot;attribution&quot;: {
@@ -3182,11 +3184,11 @@ Lat: 37.89, Lng: -4.78</title></polygon>
       </div>
     </div>
     <div class="modal-footer">
-      <button class="action-btn" onclick="copyCurrentTabContent()">
+      <button type="button" class="action-btn" onclick="copyCurrentTabContent()">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
         Copy to Clipboard
       </button>
-      <button class="action-btn action-btn-primary" onclick="closeExportModal()">Done</button>
+      <button type="button" class="action-btn action-btn-primary" onclick="closeExportModal()">Done</button>
     </div>
   </div>
 </div>
@@ -3283,19 +3285,34 @@ Lat: 37.89, Lng: -4.78</title></polygon>
   };
 
   function openExportModal() {
-    document.getElementById('exportModal').classList.add('active');
+    var modal = document.getElementById('exportModal');
+    if (modal) modal.classList.add('active');
   }
 
   function closeExportModal() {
-    document.getElementById('exportModal').classList.remove('active');
+    var modal = document.getElementById('exportModal');
+    if (modal) modal.classList.remove('active');
   }
+
+  document.addEventListener('keydown', function(ev) {
+    if (ev.key === 'Escape') {
+      var modal = document.getElementById('exportModal');
+      if (modal && modal.classList.contains('active')) {
+        closeExportModal();
+      }
+    }
+  });
 
   function switchExportTab(btn, tabId) {
     currentExportTab = tabId;
-    document.querySelectorAll('.modal-tab-btn').forEach(function(b) { b.classList.remove('active'); });
+    document.querySelectorAll('.modal-tab-btn').forEach(function(b) {
+      b.classList.remove('active');
+      b.setAttribute('aria-selected', 'false');
+    });
     document.querySelectorAll('.tab-pane').forEach(function(p) { p.style.display = 'none'; });
     if (btn && btn.classList) {
       btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
     }
     var target = document.getElementById('tabContent-' + tabId);
     if (target) target.style.display = 'block';
@@ -3307,10 +3324,16 @@ Lat: 37.89, Lng: -4.78</title></polygon>
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
     document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    alert(msg);
+    var ok = false;
+    try {
+      ta.select();
+      ok = document.execCommand('copy');
+    } catch (e) {
+      ok = false;
+    } finally {
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+    }
+    if (ok) alert(msg);
   }
 
   function copyTextToClipboard(text, msg) {

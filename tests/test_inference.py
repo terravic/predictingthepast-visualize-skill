@@ -256,6 +256,38 @@ def test_download_model_file_atomic_and_cleanup(tmp_path, monkeypatch):
   assert not dest.exists()
   assert list(tmp_path.glob("*.part.*")) == []
 
+  # Simulate silent premature EOF before Content-Length: must NOT poison cache
+  class TruncatedResponse:
+    headers = {"Content-Length": "100"}
+
+    def __init__(self):
+      self._buf = io.BytesIO(b"only5")
+
+    def read(self, n=-1):
+      return self._buf.read(n)
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *_):
+      return False
+
+  monkeypatch.setattr(
+      run_inference.urllib.request, "urlopen", lambda _u, timeout=60: TruncatedResponse()
+  )
+  with pytest.raises(SystemExit) as exc_trunc:
+    _download_model_file("https://example.invalid/model.pkl", str(dest))
+  assert exc_trunc.value.code == 1
+  assert not dest.exists()
+  assert list(tmp_path.glob("*.part.*")) == []
+
+  # Simulate unwritable parent directory (parent is a file): fails closed with exit 1
+  blocking = tmp_path / "blocker"
+  blocking.write_text("x", encoding="utf-8")
+  with pytest.raises(SystemExit) as exc_mkdir:
+    _download_model_file("https://example.invalid/model.pkl", str(blocking / "sub" / "m.pkl"))
+  assert exc_mkdir.value.code == 1
+
   # Simulate TimeoutError: caught cleanly, exits 1
   def raise_timeout(_u, timeout=60):
     raise TimeoutError("timed out")
@@ -365,7 +397,21 @@ def test_live_mode_contextualize_none_and_windowed_embedding(
   assert len(emb_inputs[0]) <= run_inference._MAX_LEN
 
 
-def test_inference_cli_fail_closed_flags(project_root):
+def test_enrich_attribution_handles_null_location_id():
+  attr = {
+      "locations": [
+          {"location_id": None, "score": 0.6},
+          {"location_id": 0, "score": 0.4},
+      ],
+      "year_scores": [0.5, 0.5],
+  }
+  enriched = run_inference._enrich_attribution(attr, ["Roma"])
+  assert enriched is not None
+  assert "location_name" not in enriched["locations"][0]
+  assert enriched["locations"][1]["location_name"] == "Roma"
+
+
+def test_inference_cli_fail_closed_flags(tmp_path, project_root):
   script = os.path.join(project_root, "scripts", "run_inference.py")
   base = [
       sys.executable,
@@ -374,9 +420,15 @@ def test_inference_cli_fail_closed_flags(project_root):
       "--attribute",
       "--mock",
   ]
+  empty_file = tmp_path / "empty.txt"
+  empty_file.write_text("   \n", encoding="utf-8")
   bad_cases = [
       ["--input="],
+      [f"--input_file={empty_file}"],
+      [f"--input_file={tmp_path / 'missing.txt'}"],
       ["--input=primurudem basilia donat in templum martis", "--output_json="],
+      ["--input=primurudem basilia donat in templum martis", "--models_dir="],
+      ["--input=primurudem basilia donat in templum martis", "--models_dir=   "],
       [
           "--input=primurudem basilia donat in templum martis",
           "--window_overlap=1.0",
@@ -391,10 +443,35 @@ def test_inference_cli_fail_closed_flags(project_root):
       ],
       [
           "--input=primurudem basilia donat in templum martis",
+          "--restore_temperature=nan",
+      ],
+      [
+          "--input=primurudem basilia donat in templum martis",
+          "--restore_temperature=inf",
+      ],
+      [
+          "--input=primurudem basilia donat in templum martis",
           "--contextualize_top_k=-1",
       ],
   ]
   for extra in bad_cases:
-    res = subprocess.run(base + extra, capture_output=True, text=True)
+    res = subprocess.run(
+        base + extra, capture_output=True, text=True, encoding="utf-8"
+    )
     assert res.returncode == 1, f"Expected exit 1 for {extra}, got {res.returncode}"
     assert "ERROR:" in res.stderr
+
+  # Non-existent parent directory for --output_json is created atomically
+  nested_json = tmp_path / "nested" / "results.json"
+  res_ok = subprocess.run(
+      base
+      + [
+          "--input=primurudem basilia donat in templum martis",
+          f"--output_json={nested_json}",
+      ],
+      capture_output=True,
+      text=True,
+      encoding="utf-8",
+  )
+  assert res_ok.returncode == 0, res_ok.stderr
+  assert json.loads(nested_json.read_text(encoding="utf-8"))["num_windows"] == 1

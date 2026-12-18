@@ -18,7 +18,7 @@ Predicting The Past (Visualize) provides neural epigraphic intelligence for anci
 4. **Contextualization**: Semantic and epigraphic parallel inscription retrieval with Trismegistos linkage.
 5. **Embedding Generation**: 384-dimensional dense representation extraction.
 
-All predictions are synthesized into a self-contained, interactive **HTML Dashboard (`dashboard.html`)** featuring Mediterranean provenance mapping, chronological epoch distributions, a digital epigraphic stone simulator with grazing raking light controls, Latin proper name entity detection, and parallel inscription concordances with light and dark theme toggling.
+All predictions are synthesized into a self-contained, interactive **HTML Dashboard (`dashboard.html`)** featuring Mediterranean provenance mapping, chronological epoch distributions, a digital epigraphic stone simulator with grazing raking light controls, Latin proper name entity detection, and parallel inscription concordances with a 3-way Light / Dark / System theme selector.
 
 ---
 
@@ -72,13 +72,13 @@ Before launching full neural inference, evaluate input complexity and warn the u
 When generating or updating the interactive HTML dashboard, write the standalone HTML file to the target output directory as `dashboard.html`.
 
 ### Dashboard Features
-- **Light & Dark Mode Toggle**: Minimalist icon-only button (Sun / Moon) in the top header dynamically updating all card backgrounds, text, charts, and map tile layers.
+- **3-Way Theme Selector**: Icon-only Light / Dark / System selector in the top header with live OS preference sync, dynamically updating card backgrounds, text, charts, and map tile layers.
 - **Epigraphic Stone Squeeze Simulator**: Interactive raking light angle slider simulating grazing solar illumination over preserved and restored stone lettering.
 - **Mediterranean Provenance Map**: Region probability markers and contextual findspots.
 - **Chronological Dating Distribution**: 160-bin timeline chart with historical epoch demarcations and Top/Mean year callouts.
 - **Restoration Hypotheses Explorer**: Monospaced table with proper name recognition (`led-proper-names.txt`).
 - **Parallel Inscription Concordance**: Cards with Trismegistos linkage and shared lexical token highlighting.
-- **One-Click Utilities**: Copy inference JSON, copy cleaned text, and citation cards.
+- **Scholarly Export Suite**: One-click export for TEI-EpiDoc XML, LaTeX Critical Apparatus, BibTeX citations, and raw inference JSON.
 
 ---
 

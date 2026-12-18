@@ -52,6 +52,7 @@ Usage:
 # ///
 
 import argparse
+import contextlib
 import functools
 import heapq
 import html
@@ -62,6 +63,7 @@ import operator
 import os
 import re
 import sys
+import tempfile
 from typing import Any, NamedTuple
 import urllib.parse
 
@@ -353,7 +355,7 @@ def bce_ce(year: int | None) -> str:
     return ''
   try:
     year_int = int(year)
-  except (TypeError, ValueError):
+  except (TypeError, ValueError, OverflowError):
     return ''
   if year_int < 0:
     return f'{abs(year_int)} BCE'
@@ -389,8 +391,8 @@ def _top_restored_indices(win: dict[str, Any]) -> list[int]:
   """Returns restored character positions in top_prediction (handles # gaps)."""
   preds = win.get('predictions') or []
   if preds and isinstance(preds[0], dict) and 'restored' in preds[0]:
-    return preds[0]['restored']
-  return win.get('missing', [])
+    return preds[0]['restored'] or []
+  return win.get('missing') or []
 
 
 def _is_safe_http_url(url: str) -> bool:
@@ -403,8 +405,17 @@ def _safe_int(val: Any, default: int = 0) -> int:
   """Coerces a value to int for safe numeric interpolation into JS."""
   try:
     return int(val)
-  except (TypeError, ValueError):
+  except (TypeError, ValueError, OverflowError):
     return default
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+  """Coerces a value to a finite float, falling back to default."""
+  try:
+    num = float(val)
+  except (TypeError, ValueError, OverflowError):
+    return default
+  return num if math.isfinite(num) else default
 
 
 def saliency_spans(
@@ -476,16 +487,21 @@ def detect_proper_names_in_text(text: str, proper_names: set[str]) -> list[str]:
 
 def project_embedding_2d(embedding: list[float] | None) -> tuple[float, float]:
   """Projects a 384-dimensional dense embedding vector into normalized 2D space [-90, 90]."""
-  if not embedding:
+  if not embedding or not isinstance(embedding, list):
     return (0.0, 0.0)
+  values = [_safe_float(val, 0.0) for val in embedding]
   # Deterministic orthogonal harmonic projection
-  mag = math.hypot(*embedding) or 1.0
-  pc1 = sum(val * ((i % 12 - 5.5) / 5.5) for i, val in enumerate(embedding))
+  mag = math.hypot(*values)
+  if not math.isfinite(mag) or mag == 0.0:
+    return (0.0, 0.0)
+  pc1 = sum(val * ((i % 12 - 5.5) / 5.5) for i, val in enumerate(values))
   pc2 = sum(
-      val * (((i * 7) % 13 - 6.0) / 6.0) for i, val in enumerate(embedding)
+      val * (((i * 7) % 13 - 6.0) / 6.0) for i, val in enumerate(values)
   )
   norm_pc1 = (pc1 / mag) * 35.0
   norm_pc2 = (pc2 / mag) * 35.0
+  if not (math.isfinite(norm_pc1) and math.isfinite(norm_pc2)):
+    return (0.0, 0.0)
   x = max(-88.0, min(88.0, norm_pc1))
   y = max(-88.0, min(88.0, norm_pc2))
   return (round(x, 2), round(y, 2))
@@ -506,27 +522,33 @@ def _extract_export_summary(
     data: dict[str, Any], empty_loc_default: str
 ) -> _ExportSummary:
   """Extracts top attribution and restoration summary fields for scholarly exports."""
-  attr = data.get('attribution') or {}
-  locations = attr.get('locations')
-  top_loc_entry = locations[0] if locations else None
+  attr = data.get('attribution') if isinstance(data.get('attribution'), dict) else {}
+  locations = attr.get('locations') or []
+  top_loc_entry = locations[0] if locations and isinstance(locations[0], dict) else None
   top_loc = (
       top_loc_entry.get('location_name') or 'Unknown Provenance'
       if top_loc_entry
       else empty_loc_default
   )
-  top_loc_score = top_loc_entry.get('score', 0.0) if top_loc_entry else 0.0
+  top_loc_score = (
+      _safe_float(top_loc_entry.get('score'), 0.0) if top_loc_entry else 0.0
+  )
 
   first_win = _first_restoration_window(data.get('restoration'))
-  predictions = first_win.get('predictions')
-  top_score = predictions[0].get('score', 0.0) if predictions else 0.0
+  predictions = first_win.get('predictions') or []
+  top_score = (
+      _safe_float(predictions[0].get('score'), 0.0)
+      if predictions and isinstance(predictions[0], dict)
+      else 0.0
+  )
   return _ExportSummary(
       top_loc=top_loc,
       top_loc_score=top_loc_score,
       top_year=attr.get('top_year'),
       avg_year=attr.get('weighted_average_year'),
       first_win=first_win,
-      top_pred=first_win.get('top_prediction', ''),
-      input_text=first_win.get('input_text', ''),
+      top_pred=first_win.get('top_prediction') or '',
+      input_text=first_win.get('input_text') or '',
       top_score=top_score,
   )
 
@@ -613,7 +635,7 @@ def generate_latex_apparatus(data: dict[str, Any]) -> str:
 
 \\begin{{description}}
   \\item[Provenance:] {_escape_latex(str(summary.top_loc))} (Attribution Confidence: {summary.top_loc_score * 100:.1f}\\%)
-  \\item[Chronology:] {bce_ce(summary.top_year)} (Weighted Mean: {bce_ce(summary.avg_year)})
+  \\item[Chronology:] {bce_ce(summary.top_year) or 'Undated'} (Weighted Mean: {bce_ce(summary.avg_year) or 'Undated'})
   \\item[Epigraphic Apparatus:] \\textbf{{Query:}} \\texttt{{{_escape_latex(summary.input_text)}}} $\\rightarrow$ \\textbf{{Hypothesis 1 (p={summary.top_score * 100:.2f}\\%):}} \\textit{{{_escape_latex(top_pred)}}}
 \\end{{description}}"""
 
@@ -724,8 +746,10 @@ def _collect_map_markers(
   markers: list[dict[str, Any]] = []
   rank1_coords: tuple[float, float] | None = None
 
-  if attr and 'locations' in attr:
-    for rank, loc in enumerate(attr.get('locations', [])[:10], 1):
+  if isinstance(attr, dict) and attr.get('locations'):
+    for rank, loc in enumerate((attr.get('locations') or [])[:10], 1):
+      if not isinstance(loc, dict):
+        continue
       name = loc.get('location_name') or ''
       coords = coords_lookup.get(name.lower())
       if not coords:
@@ -736,19 +760,19 @@ def _collect_map_markers(
           'name': name,
           'lat': coords[0],
           'lng': coords[1],
-          'score': round(loc.get('score', 0.0) * 100, 1),
+          'score': round(_safe_float(loc.get('score'), 0.0) * 100, 1),
           'rank': rank,
           'type': 'provenance',
       })
 
   for ctx in valid_ctx:
-    ids = ctx.get('ids', [])
-    date_mins = ctx.get('date_min', [])
-    date_maxs = ctx.get('date_max', [])
-    for i, lname in enumerate(ctx.get('location_names', [])):
+    ids = ctx.get('ids') or []
+    date_mins = ctx.get('date_min') or []
+    date_maxs = ctx.get('date_max') or []
+    for i, lname in enumerate(ctx.get('location_names') or []):
       if not lname:
         continue
-      coords = coords_lookup.get(lname.lower())
+      coords = coords_lookup.get(str(lname).lower())
       if not coords:
         continue
       rec_id = ids[i] if i < len(ids) else f'Par-{i+1}'
@@ -1030,7 +1054,7 @@ def render_map_section(
 
   svg_fallback_html = _render_svg_map_fallback(markers, rank1_coords)
   epoch_chips_html = '\n        '.join(
-      f'<button class="epoch-chip" onclick="setEpochFilter(this, {ep["start"]}, {ep["end"]}, \'{ep["display"]}\')">{ep["chip"]}</button>'
+      f'<button type="button" class="epoch-chip" aria-pressed="false" onclick="setEpochFilter(this, {ep["start"]}, {ep["end"]}, \'{ep["display"]}\')">{ep["chip"]}</button>'
       for ep in _HISTORICAL_EPOCHS
   )
 
@@ -1059,8 +1083,8 @@ def render_map_section(
         <strong>Temporal Epoch Filter:</strong>
         <span id="epochFilterDisplay">All Historical Eras (-800 BCE to 800 CE)</span>
       </div>
-      <div class="epoch-chips">
-        <button class="epoch-chip active" onclick="setEpochFilter(this, -800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
+      <div class="epoch-chips" role="group" aria-label="Temporal epoch filter">
+        <button type="button" class="epoch-chip active" aria-pressed="true" onclick="setEpochFilter(this, -800, 800, 'All Historical Eras (-800 BCE to 800 CE)')">All Eras</button>
         {epoch_chips_html}
       </div>
     </div>
@@ -1138,9 +1162,11 @@ def render_map_section(
 
           document.querySelectorAll('.epoch-chip').forEach(function(b) {{
             b.classList.remove('active');
+            b.setAttribute('aria-pressed', 'false');
           }});
           if (btn && btn.classList) {{
             btn.classList.add('active');
+            btn.setAttribute('aria-pressed', 'true');
           }}
 
           renderActiveMap();
@@ -1173,14 +1199,14 @@ def _render_driver_badges(
 
 def render_bivariate_saliency_matrix(attr: dict[str, Any] | None) -> str:
   """Renders a comparative Bivariate Linguistic Saliency matrix for Date vs Location."""
-  if not attr or 'input_text' not in attr:
+  if not isinstance(attr, dict):
     return ''
 
-  input_text = attr.get('input_text', '')
-  date_sal = attr.get('date_saliency', [])
-  loc_sal = attr.get('location_saliency', [])
+  input_text = attr.get('input_text') or ''
+  date_sal = attr.get('date_saliency') or []
+  loc_sal = attr.get('location_saliency') or []
 
-  if not date_sal and not loc_sal:
+  if not input_text or (not date_sal and not loc_sal):
     return ''
 
   date_spans = saliency_spans(input_text, date_sal, color_rgb=_DATE_SALIENCY_RGB)
@@ -1286,17 +1312,17 @@ def render_bivariate_saliency_matrix(attr: dict[str, Any] | None) -> str:
 
 def render_attribution_section(attr: dict[str, Any] | None) -> str:
   """Renders geographic and chronological attribution tables and timeline."""
-  if not attr:
+  if not isinstance(attr, dict) or not attr:
     return ''
 
-  locations = attr.get('locations', [])
+  locations = [loc for loc in (attr.get('locations') or []) if isinstance(loc, dict)]
   top10 = locations[:10]
-  max_score = max((l.get('score', 0) for l in top10), default=1.0) or 1.0
+  max_score = max((_safe_float(l.get('score'), 0.0) for l in top10), default=1.0) or 1.0
 
   loc_rows = []
   for rank, loc in enumerate(top10, 1):
     name = loc.get('location_name') or f"Region {loc.get('location_id', '?')}"
-    score = loc.get('score', 0.0)
+    score = _safe_float(loc.get('score'), 0.0)
     pct = score * 100
     bar_width = (score / max_score) * 100
     rank_badge = (
@@ -1307,7 +1333,7 @@ def render_attribution_section(attr: dict[str, Any] | None) -> str:
     loc_rows.append(f"""
       <tr>
         <td style="width: 45px; text-align: center;">{rank_badge}</td>
-        <td class="region-name"><strong>{html.escape(name)}</strong></td>
+        <td class="region-name"><strong>{html.escape(str(name))}</strong></td>
         <td class="bar-cell">
           <div class="bar-bg"><div class="bar-fill" style="width:{bar_width:.1f}%"></div></div>
         </td>
@@ -1317,12 +1343,17 @@ def render_attribution_section(attr: dict[str, Any] | None) -> str:
   top_year = attr.get('top_year')
   avg_year = attr.get('weighted_average_year')
 
-  year_dist = attr.get('year_distribution', {})
-  chart_probs = (
-      [round(year_dist[k] * 100, 3) for k in sorted(year_dist, key=int)]
-      if year_dist
-      else []
-  )
+  year_dist = attr.get('year_distribution')
+  parsed_years: list[tuple[int, float]] = []
+  if isinstance(year_dist, dict):
+    for k, v in year_dist.items():
+      try:
+        yr_int = int(k)
+      except (TypeError, ValueError, OverflowError):
+        continue
+      parsed_years.append((yr_int, _safe_float(v, 0.0)))
+    parsed_years.sort(key=operator.itemgetter(0))
+  chart_probs = [round(val * 100, 3) for _, val in parsed_years]
 
   chart_data_json = _safe_json_for_script(chart_probs)
   epochs_json = _safe_json_for_script([
@@ -1565,7 +1596,7 @@ def render_stone_simulator(
           var rad = deg * (Math.PI / 180);
           var x = Math.round(Math.cos(rad) * 4);
           var y = Math.round(Math.sin(rad) * 4);
-          var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), -' + (x/2) + 'px -' + (y/2) + 'px 2px rgba(255,255,255,0.25)';
+          var shadow = x + 'px ' + y + 'px 3px rgba(0,0,0,0.85), ' + (-x / 2) + 'px ' + (-y / 2) + 'px 2px rgba(255,255,255,0.25)';
           if (shadow === lastShadow) return;
           lastShadow = shadow;
           var stone = getStone();
@@ -1630,9 +1661,11 @@ def _render_restoration_saliency_table(
 
   sal_rows = []
   for step_num, sal_entry in enumerate(prediction_saliency, 1):
-    sal_text = sal_entry.get('text', '')
-    restored_idx = sal_entry.get('restored_idx', -1)
-    sal_values = sal_entry.get('saliency', [])
+    if not isinstance(sal_entry, dict):
+      continue
+    sal_text = sal_entry.get('text') or ''
+    restored_idx = _safe_int(sal_entry.get('restored_idx'), -1)
+    sal_values = sal_entry.get('saliency') or []
     predicted_char = (
         sal_text[restored_idx] if 0 <= restored_idx < len(sal_text) else '?'
     )
@@ -1683,22 +1716,24 @@ def render_restoration_window(
     window_idx: int | None = None,
 ) -> str:
   """Renders a single restoration window with hypotheses, entity, and formula detection."""
-  if not restore_data:
+  if not isinstance(restore_data, dict) or not restore_data:
     return ''
 
   input_chars = _highlight_indices(
-      restore_data.get('input_text', ''),
-      set(restore_data.get('missing', [])),
+      restore_data.get('input_text') or '',
+      set(restore_data.get('missing') or ()),
       'pred-missing',
   )
 
   pred_rows = []
   detected_entities: dict[str, dict[str, str]] = {}
 
-  for idx, pred in enumerate(restore_data.get('predictions', [])[:15], 1):
-    restored = set(pred.get('restored', []))
-    score = pred.get('score', 0.0)
-    text = pred.get('text', '')
+  for idx, pred in enumerate((restore_data.get('predictions') or [])[:15], 1):
+    if not isinstance(pred, dict):
+      continue
+    restored = set(pred.get('restored') or ())
+    score = _safe_float(pred.get('score'), 0.0)
+    text = pred.get('text') or ''
 
     badge_parts = []
     for ent in detect_epigraphic_entities(text, proper_names):
@@ -1725,7 +1760,7 @@ def render_restoration_window(
 
   entity_banner = _render_entity_banner(detected_entities)
   sal_section = _render_restoration_saliency_table(
-      restore_data.get('prediction_saliency', [])
+      restore_data.get('prediction_saliency') or []
   )
 
   title_suffix = (
@@ -1761,9 +1796,11 @@ def render_restoration_window(
 def _windows_have_ascii_words(windows: list[dict[str, Any]]) -> bool:
   """Returns True if any restoration hypothesis contains ASCII Latin letters."""
   return any(
-      _ASCII_WORD_RE.search(pred.get('text', '').lower())
+      _ASCII_WORD_RE.search((pred.get('text') or '').lower())
       for win in windows
-      for pred in win.get('predictions', ())[:15]
+      if isinstance(win, dict)
+      for pred in (win.get('predictions') or ())[:15]
+      if isinstance(pred, dict)
   )
 
 
@@ -1773,7 +1810,9 @@ def render_restoration_section(restore_data: Any) -> str:
     return ''
 
   if isinstance(restore_data, list):
-    indexed_windows = [(i, w) for i, w in enumerate(restore_data) if w]
+    indexed_windows = [
+        (i, w) for i, w in enumerate(restore_data) if isinstance(w, dict) and w
+    ]
     if not indexed_windows:
       return ''
     proper_names = (
@@ -1785,11 +1824,13 @@ def render_restoration_section(restore_data: Any) -> str:
         render_restoration_window(w, proper_names, window_idx=i)
         for i, w in indexed_windows
     )
-  else:
+  elif isinstance(restore_data, dict):
     proper_names = (
         _load_proper_names() if _windows_have_ascii_words([restore_data]) else set()
     )
     html_content = render_restoration_window(restore_data, proper_names)
+  else:
+    return ''
 
   return f"""
   <section class="card-section">
@@ -1930,18 +1971,18 @@ def render_contextualization_section(
 
   cards: list[str] = []
   for win_idx, ctx_data in enumerate(raw_list):
-    if not ctx_data:
+    if not isinstance(ctx_data, dict) or not ctx_data:
       continue
 
-    ids = ctx_data.get('ids', [])
-    texts = ctx_data.get('text', [])
-    loc_names = ctx_data.get('location_names', [])
-    loc_ids = ctx_data.get('location_ids', [])
-    date_mins = ctx_data.get('date_min', [])
-    date_maxs = ctx_data.get('date_max', [])
-    scores = ctx_data.get('score', [])
-    partner_links = ctx_data.get('partner_link', [])
-    ids_alt = ctx_data.get('ids_alt', [])
+    ids = ctx_data.get('ids') or []
+    texts = ctx_data.get('text') or []
+    loc_names = ctx_data.get('location_names') or []
+    loc_ids = ctx_data.get('location_ids') or []
+    date_mins = ctx_data.get('date_min') or []
+    date_maxs = ctx_data.get('date_max') or []
+    scores = ctx_data.get('score') or []
+    partner_links = ctx_data.get('partner_link') or []
+    ids_alt = ctx_data.get('ids_alt') or []
     window_tag = (
         f'<span class="window-badge">Window {win_idx+1}</span>'
         if multi_window
@@ -1952,14 +1993,14 @@ def render_contextualization_section(
       cards.append(
           _render_concordance_card(
               rec_id,
-              texts[i] if i < len(texts) else '',
+              str(texts[i]) if i < len(texts) and texts[i] is not None else '',
               query_tokens,
               window_tag=window_tag,
               loc_name=loc_names[i] if i < len(loc_names) else None,
               loc_id=loc_ids[i] if i < len(loc_ids) else None,
               d_min=date_mins[i] if i < len(date_mins) else None,
               d_max=date_maxs[i] if i < len(date_maxs) else None,
-              score=scores[i] if i < len(scores) else 0.0,
+              score=_safe_float(scores[i], 0.0) if i < len(scores) else 0.0,
               partner_link=partner_links[i] if i < len(partner_links) else None,
               alt_ids=ids_alt[i] if i < len(ids_alt) else None,
           )
@@ -2031,7 +2072,7 @@ def render_embedding_projection_section(
 
         <div class="dense-preview">
           <h5>Normalized Vector Preview (First 12 Dimensions):</h5>
-          <code>{json.dumps(embedding[:12])[:-1]}, ...]</code>
+          <code>{html.escape(json.dumps(embedding[:12])[:-1])}, ...]</code>
         </div>
       </div>
     </div>
@@ -2718,19 +2759,34 @@ _EXPORT_SCRIPT_JS = """  var currentExportTab = 'epidoc';
   };
 
   function openExportModal() {
-    document.getElementById('exportModal').classList.add('active');
+    var modal = document.getElementById('exportModal');
+    if (modal) modal.classList.add('active');
   }
 
   function closeExportModal() {
-    document.getElementById('exportModal').classList.remove('active');
+    var modal = document.getElementById('exportModal');
+    if (modal) modal.classList.remove('active');
   }
+
+  document.addEventListener('keydown', function(ev) {
+    if (ev.key === 'Escape') {
+      var modal = document.getElementById('exportModal');
+      if (modal && modal.classList.contains('active')) {
+        closeExportModal();
+      }
+    }
+  });
 
   function switchExportTab(btn, tabId) {
     currentExportTab = tabId;
-    document.querySelectorAll('.modal-tab-btn').forEach(function(b) { b.classList.remove('active'); });
+    document.querySelectorAll('.modal-tab-btn').forEach(function(b) {
+      b.classList.remove('active');
+      b.setAttribute('aria-selected', 'false');
+    });
     document.querySelectorAll('.tab-pane').forEach(function(p) { p.style.display = 'none'; });
     if (btn && btn.classList) {
       btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
     }
     var target = document.getElementById('tabContent-' + tabId);
     if (target) target.style.display = 'block';
@@ -2742,10 +2798,16 @@ _EXPORT_SCRIPT_JS = """  var currentExportTab = 'epidoc';
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
     document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    alert(msg);
+    var ok = false;
+    try {
+      ta.select();
+      ok = document.execCommand('copy');
+    } catch (e) {
+      ok = false;
+    } finally {
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+    }
+    if (ok) alert(msg);
   }
 
   function copyTextToClipboard(text, msg) {
@@ -2780,16 +2842,16 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
   restore = data.get('restoration')
   ctx = data.get('contextualize')
   embedding = data.get('embedding')
-  num_windows = data.get('num_windows', 1)
+  num_windows = _safe_int(data.get('num_windows'), 1)
 
   first_restore = _first_restoration_window(restore)
   query_text = (
-      attr['input_text']
-      if attr and 'input_text' in attr
-      else first_restore.get('input_text', '')
+      (attr.get('input_text') if isinstance(attr, dict) else None)
+      or first_restore.get('input_text')
+      or ''
   )
 
-  top_restored_text = first_restore.get('top_prediction', '')
+  top_restored_text = first_restore.get('top_prediction') or ''
   missing_indices = _top_restored_indices(first_restore)
 
   window_note = (
@@ -2885,42 +2947,42 @@ def build_html(data: dict[str, Any], google_maps_api_key: str = '') -> str:
 </div>
 
 <!-- Scholarly Export Suite Modal -->
-<div id="exportModal" class="modal-overlay" onclick="if(event.target===this)closeExportModal()">
+<div id="exportModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle" onclick="if(event.target===this)closeExportModal()">
   <div class="modal-card">
     <div class="modal-header">
-      <div class="modal-title">Scholarly Export Suite</div>
-      <button class="modal-close" onclick="closeExportModal()">&times;</button>
+      <div id="exportModalTitle" class="modal-title">Scholarly Export Suite</div>
+      <button type="button" class="modal-close" aria-label="Close export dialog" onclick="closeExportModal()">&times;</button>
     </div>
-    <div class="modal-tabs">
-      <button class="modal-tab-btn active" onclick="switchExportTab(this, 'epidoc')">TEI-EpiDoc XML</button>
-      <button class="modal-tab-btn" onclick="switchExportTab(this, 'latex')">LaTeX Apparatus</button>
-      <button class="modal-tab-btn" onclick="switchExportTab(this, 'bibtex')">BibTeX Citations</button>
-      <button class="modal-tab-btn" onclick="switchExportTab(this, 'json')">Inference JSON</button>
+    <div class="modal-tabs" role="tablist" aria-label="Export format">
+      <button type="button" role="tab" aria-selected="true" aria-controls="tabContent-epidoc" class="modal-tab-btn active" onclick="switchExportTab(this, 'epidoc')">TEI-EpiDoc XML</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tabContent-latex" class="modal-tab-btn" onclick="switchExportTab(this, 'latex')">LaTeX Apparatus</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tabContent-bibtex" class="modal-tab-btn" onclick="switchExportTab(this, 'bibtex')">BibTeX Citations</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="tabContent-json" class="modal-tab-btn" onclick="switchExportTab(this, 'json')">Inference JSON</button>
     </div>
     <div class="modal-body">
-      <div id="tabContent-epidoc" class="tab-pane">
+      <div id="tabContent-epidoc" class="tab-pane" role="tabpanel">
         <p class="desc">Leiden-in-XML TEI-EpiDoc standard representation with supplied restoration markup:</p>
         <pre class="export-code-box" id="codeEpidoc">{html.escape(epidoc_xml)}</pre>
       </div>
-      <div id="tabContent-latex" class="tab-pane" style="display:none;">
+      <div id="tabContent-latex" class="tab-pane" role="tabpanel" style="display:none;">
         <p class="desc">Critical apparatus format for epigraphic monographs and academic papers:</p>
         <pre class="export-code-box" id="codeLatex">{html.escape(latex_app)}</pre>
       </div>
-      <div id="tabContent-bibtex" class="tab-pane" style="display:none;">
+      <div id="tabContent-bibtex" class="tab-pane" role="tabpanel" style="display:none;">
         <p class="desc">BibTeX entries for Aeneas (Nature 2025) and Ithaca (Nature 2022):</p>
         <pre class="export-code-box" id="codeBibtex">{html.escape(bibtex_str)}</pre>
       </div>
-      <div id="tabContent-json" class="tab-pane" style="display:none;">
+      <div id="tabContent-json" class="tab-pane" role="tabpanel" style="display:none;">
         <p class="desc">Complete raw JSON inference payload:</p>
         <pre class="export-code-box" id="codeJson">{html.escape(raw_json_str)}</pre>
       </div>
     </div>
     <div class="modal-footer">
-      <button class="action-btn" onclick="copyCurrentTabContent()">
+      <button type="button" class="action-btn" onclick="copyCurrentTabContent()">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
         Copy to Clipboard
       </button>
-      <button class="action-btn action-btn-primary" onclick="closeExportModal()">Done</button>
+      <button type="button" class="action-btn action-btn-primary" onclick="closeExportModal()">Done</button>
     </div>
   </div>
 </div>
@@ -2957,7 +3019,7 @@ def main() -> None:
   parser.add_argument(
       '--google_maps_api_key',
       default=os.environ.get('GOOGLE_MAPS_API_KEY', ''),
-      help='Optional Google Maps API key (from GCP project). If omitted, uses free Leaflet/OSM with SVG fallback.',
+      help='Optional Google Maps API key (from GCP project). If omitted, uses free Leaflet/Esri basemaps with SVG fallback.',
   )
   args = parser.parse_args()
 
@@ -2965,11 +3027,19 @@ def main() -> None:
     if not args.input.strip():
       print('ERROR: --input path cannot be empty.', file=sys.stderr)
       sys.exit(1)
-    with open(args.input, 'r', encoding='utf-8-sig') as f:
-      data = json.load(f)
+    try:
+      with open(args.input, 'r', encoding='utf-8-sig') as f:
+        data = json.load(f)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+      print(f'ERROR: Failed reading JSON from --input {args.input}: {e}', file=sys.stderr)
+      sys.exit(1)
   else:
-    raw_stdin = sys.stdin.buffer.read().decode('utf-8-sig')
-    data = json.loads(raw_stdin)
+    try:
+      raw_stdin = sys.stdin.buffer.read().decode('utf-8-sig')
+      data = json.loads(raw_stdin)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+      print(f'ERROR: Failed reading JSON from stdin: {e}', file=sys.stderr)
+      sys.exit(1)
 
   if not isinstance(data, dict):
     print(
@@ -2985,8 +3055,28 @@ def main() -> None:
   dashboard = build_html(data, google_maps_api_key=args.google_maps_api_key)
 
   if args.output is not None:
-    with open(args.output, 'w', encoding='utf-8') as f:
-      f.write(dashboard)
+    tmp_path: str | None = None
+    try:
+      parent = os.path.dirname(os.path.abspath(args.output))
+      os.makedirs(parent, exist_ok=True)
+      with tempfile.NamedTemporaryFile(
+          mode='w',
+          encoding='utf-8',
+          dir=parent,
+          prefix=f'{os.path.basename(args.output)}.part.',
+          delete=False,
+      ) as f:
+        tmp_path = f.name
+        f.write(dashboard)
+      os.replace(tmp_path, args.output)
+      tmp_path = None
+    except OSError as e:
+      print(f'ERROR: Failed writing --output {args.output}: {e}', file=sys.stderr)
+      sys.exit(1)
+    finally:
+      if tmp_path is not None:
+        with contextlib.suppress(OSError):
+          os.remove(tmp_path)
     print(f'Dashboard written to {args.output}', file=sys.stderr)
   else:
     print(dashboard)

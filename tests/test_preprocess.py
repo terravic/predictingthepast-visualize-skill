@@ -104,7 +104,7 @@ def test_preprocess_latin_leiden_brackets_before_numerals():
   assert preprocess_latin(cleaned) == cleaned
 
 
-def test_preprocess_cli_fail_closed_flags_and_invalid_gaps(project_root):
+def test_preprocess_cli_fail_closed_flags_and_invalid_gaps(tmp_path, project_root):
   script = os.path.join(project_root, "scripts", "preprocess.py")
 
   # Empty --input fails closed instead of open(None)
@@ -112,9 +112,37 @@ def test_preprocess_cli_fail_closed_flags_and_invalid_gaps(project_root):
       [sys.executable, script, "--language=latin", "--input="],
       capture_output=True,
       text=True,
+      encoding="utf-8",
   )
   assert res.returncode == 1
   assert "ERROR:" in res.stderr
+
+  # Empty/whitespace --input_file fails closed (parity with --input)
+  empty_file = tmp_path / "empty.txt"
+  empty_file.write_text("   \n", encoding="utf-8")
+  res_empty_file = subprocess.run(
+      [sys.executable, script, "--language=latin", f"--input_file={empty_file}"],
+      capture_output=True,
+      text=True,
+      encoding="utf-8",
+  )
+  assert res_empty_file.returncode == 1
+  assert "ERROR:" in res_empty_file.stderr
+
+  # Missing --input_file fails closed cleanly
+  res_missing = subprocess.run(
+      [
+          sys.executable,
+          script,
+          "--language=latin",
+          f"--input_file={tmp_path / 'does_not_exist.txt'}",
+      ],
+      capture_output=True,
+      text=True,
+      encoding="utf-8",
+  )
+  assert res_missing.returncode == 1
+  assert "ERROR:" in res_missing.stderr
 
   # Empty --output_file fails closed instead of writing stdout
   res = subprocess.run(
@@ -127,9 +155,27 @@ def test_preprocess_cli_fail_closed_flags_and_invalid_gaps(project_root):
       ],
       capture_output=True,
       text=True,
+      encoding="utf-8",
   )
   assert res.returncode == 1
   assert "ERROR:" in res.stderr
+
+  # Non-existent parent directory for --output_file is created cleanly
+  nested_out = tmp_path / "nested" / "dir" / "cleaned.txt"
+  res_nested = subprocess.run(
+      [
+          sys.executable,
+          script,
+          "--language=latin",
+          "--input=Primurudem basilia donat in templum martis",
+          f"--output_file={nested_out}",
+      ],
+      capture_output=True,
+      text=True,
+      encoding="utf-8",
+  )
+  assert res_nested.returncode == 0
+  assert nested_out.read_text(encoding="utf-8") == "primurudem basilia donat in templum martis"
 
   # Invalid gap markers (##, ?#, #?) fail closed
   for bad in ("donat in ##rtis", "donat in ?#rtis", "donat in #?rtis"):
@@ -137,6 +183,7 @@ def test_preprocess_cli_fail_closed_flags_and_invalid_gaps(project_root):
         [sys.executable, script, "--language=latin", f"--input={bad}"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert res.returncode == 1
     assert "ERROR:" in res.stderr
